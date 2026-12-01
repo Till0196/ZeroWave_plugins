@@ -173,14 +173,14 @@ fn main() {
             }
         }
     }
-    let Some(html) = browser.html() else {
+    let Some(html) = browser.showing().html() else {
         eprintln!("文書が開いていない");
         std::process::exit(1);
     };
     if std::env::var_os("ZW_DUMP").is_some() {
         println!("{}", html.markup);
     }
-    let clut = browser.clut();
+    let clut = browser.showing().clut();
     let mut files = BTreeMap::new();
     for name in &html.images {
         if let Some(made) = html.made.get(name) {
@@ -188,7 +188,7 @@ fn main() {
             continue;
         }
         let file_name = name.split_once('#').map_or(name.as_str(), |(n, _)| n);
-        if let Some(file) = browser.file(file_name)
+        if let Some(file) = browser.showing().file(file_name)
             && let Some(picture) = web::picture::decode(&file.content_type, &file.body, name, &clut)
         {
             files.insert(name.clone(), picture.png());

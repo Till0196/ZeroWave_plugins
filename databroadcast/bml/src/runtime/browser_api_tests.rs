@@ -249,3 +249,28 @@ fn the_first_document_finds_the_service_id_in_ureg_0() {
     browser.eval(r#"browser.launchDocument("/40/0000/startup.bml");"#);
     assert_eq!(ureg1(&mut browser), "mine", "同じ局の次の文書で書き直した");
 }
+
+/// 待てるなら、そのときの文書を見せてから待つ（`Browser::set_sleeper`）。
+#[test]
+fn a_sleep_shows_the_document_as_it_is_and_then_waits() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mut browser = a_browser_with(&[(
+        "startup.bml",
+        r#"<bml><body><p id="p" style="left:0px;top:0px;width:200px;height:30px;">x</p></body></bml>"#,
+    )]);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let saw = Rc::clone(&seen);
+    browser.set_sleeper(Box::new(move |showing, ms| {
+        let markup = showing.html().map(|html| html.markup).unwrap_or_default();
+        saw.borrow_mut()
+            .push((ms, markup.contains("before"), markup.contains("after")));
+        true
+    }));
+    browser.eval(
+        r#"var p = document.getElementById("p").firstChild; p.data = "before"; browser.Ureg[1] = String(browser.sleep(500)); p.data = "after";"#,
+    );
+    assert_eq!(*seen.borrow(), [(500, true, false)]);
+    assert_eq!(browser.registers().0[1], "1");
+}

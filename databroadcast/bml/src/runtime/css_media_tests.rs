@@ -25,7 +25,10 @@ fn the_enter_key_makes_the_focused_element_active_until_it_is_let_go() {
     let pressed = style_of(&mut browser, "a");
     assert_eq!(pressed.colour, 4);
     assert_eq!(pressed.background, 5);
-    browser.tick(super::keys::PRESS_MS + 1.0);
+    // 時間が経っても、離すまでは `:active` のまま。
+    browser.tick(10_000.0);
+    assert_eq!(style_of(&mut browser, "a").colour, 4);
+    browser.key_up(Key::Enter);
     let released = style_of(&mut browser, "a");
     assert_eq!(released.colour, 3);
     assert_eq!(released.background, 8);

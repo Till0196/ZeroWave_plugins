@@ -4,7 +4,9 @@
 //! データ放送の中身。本体のメッセージ（[`zwsdk::layer::Message`]）を受け、画像とリクエストを返す。
 //! BML（`bml::Browser`）と HTML5（`web::app::App`）を一つにまとめる。
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use mpegts::dsmcc::{Brought, Carousel};
@@ -74,7 +76,8 @@ pub struct Engine {
     cas_id: String,
     streams: Vec<DataStream>,
     carousels: BTreeMap<u16, Carousel>,
-    pngs: BTreeMap<String, (u64, Vec<u8>)>,
+    /// `browser.sleep` が待つ前に文書を描くときも使う。
+    paint: Rc<RefCell<BmlPaint>>,
     bml_markup: Option<String>,
     area: (u32, u32),
     popup: Option<(u32, u32)>,
@@ -154,6 +157,23 @@ impl Engine {
             faces.mono = Some(mono);
         }
         let mut browser = bml::Browser::new();
+        let paint = Rc::new(RefCell::new(BmlPaint {
+            faces: faces.clone(),
+            pngs: BTreeMap::new(),
+            area: (1920, 1080),
+            c_profile: false,
+            presented: false,
+        }));
+        let shared = Rc::clone(&paint);
+        browser.set_sleeper(Box::new(move |showing, ms| {
+            if let Ok(mut paint) = shared.try_borrow_mut()
+                && let Some(page) = bml_page(showing, paint.area)
+            {
+                let (drawn, _) = draw_page(page, showing, &mut paint);
+                paint.presented = zwsdk::plug::host::present(&Some(drawn));
+            }
+            zwsdk::plug::host::sleep(ms)
+        }));
         // NVRAM は本体が残す（値が残っていないと一分待ってから書く起動文書がある）。
         browser.set_nvram(config.nvram.iter().cloned().collect());
         browser.set_zipcode(&zipcode());
@@ -174,7 +194,7 @@ impl Engine {
             browser,
             streams: Vec::new(),
             carousels: BTreeMap::new(),
-            pngs: BTreeMap::new(),
+            paint,
             bml_markup: None,
             area: (1920, 1080),
             popup: None,
@@ -225,6 +245,7 @@ impl Engine {
     }
 
     pub fn message(&mut self, message: Message, bytes: &[u8]) {
+        self.share_place();
         if zwsdk::plug::host::on("trace")
             && !matches!(message, Message::Section { .. } | Message::Item { .. })
         {
@@ -263,6 +284,11 @@ impl Engine {
                 }
             }
             Message::Key(key) => self.key(key),
+            Message::KeyUp(key) => {
+                if self.mmt.app.is_none() {
+                    self.browser.key_up(bml_key(key));
+                }
+            }
             Message::Clock { unix, recorded } => {
                 self.browser.set_clock_as_now(recorded);
                 self.browser.set_clock(unix);
@@ -314,7 +340,7 @@ impl Engine {
                 web::api::date::clear_clock();
                 self.streams.clear();
                 self.carousels.clear();
-                self.pngs.clear();
+                self.paint.borrow_mut().pngs.clear();
                 self.bml_markup = None;
                 self.mmt.app = None;
                 self.mmt.entry = None;
@@ -379,7 +405,7 @@ impl Engine {
             .set_components(self.streams.iter().map(|s| s.tag).collect());
         if entry_was != entry_now {
             self.browser.close();
-            self.pngs.clear();
+            self.paint.borrow_mut().pngs.clear();
             self.bml_markup = None;
             if let Some(tag) = entry_now {
                 self.browser.set_entry(tag, 0);
@@ -425,6 +451,13 @@ impl Engine {
         self.streams
             .iter()
             .any(|s| s.entry && s.coding == CODING_C_PROFILE)
+    }
+
+    /// スクリプトの途中で文書を描く（`browser.sleep`）ときの置き場所。
+    fn share_place(&self) {
+        let mut paint = self.paint.borrow_mut();
+        paint.area = self.area_for_page();
+        paint.c_profile = self.c_profile();
     }
 
     fn area_for_page(&self) -> (u32, u32) {
@@ -629,6 +662,7 @@ impl Engine {
     }
 
     pub fn tick(&mut self) -> Ticked {
+        self.share_place();
         let zipcode = zipcode();
         if zipcode != self.zipcode {
             self.browser.set_zipcode(&zipcode);
@@ -969,76 +1003,48 @@ impl Engine {
             }
             return false;
         }
-        let invisible = self.browser.invisible();
-        let waiting = self.browser.waiting();
-        let Some(html) = self.browser.html() else {
+        self.share_place();
+        let area = self.area_for_page();
+        let Some(page) = bml_page(&mut self.browser.showing(), area) else {
             return false;
         };
-        let scale = scale_for(self.area_for_page(), html.size);
-        let keys = self.browser.used_keys();
-        if self.bml_markup.as_deref() == Some(html.markup.as_str())
-            && self.bml_scale == scale
-            && self.bml_keys == keys
+        // `browser.sleep` が出した絵は覚えていないので、次は必ず描く。
+        let presented = std::mem::take(&mut self.paint.borrow_mut().presented);
+        if !presented
+            && self.bml_markup.as_deref() == Some(page.html.markup.as_str())
+            && self.bml_scale == page.scale
+            && self.bml_keys == page.keys
             && self
                 .frame
                 .as_ref()
-                .is_some_and(|(f, _)| f.invisible == invisible && f.waiting == waiting)
+                .is_some_and(|(f, _)| f.invisible == page.invisible && f.waiting == page.waiting)
         {
             return false;
         }
         // 変わり続けるときは PAINT_EVERY_MS に一度にまとめる。キーの後はすぐレンダリングする。
         let began = now_ms();
-        if began - self.bml_painted_ms < PAINT_EVERY_MS && began - self.bml_key_ms > KEY_HURRY_MS {
+        if !presented
+            && began - self.bml_painted_ms < PAINT_EVERY_MS
+            && began - self.bml_key_ms > KEY_HURRY_MS
+        {
             return false;
         }
         self.bml_painted_ms = began;
-        self.bml_scale = scale;
-        self.bml_keys = keys.clone();
-        let mut files = BTreeMap::new();
-        for name in &html.images {
-            if let Some(made) = html.made.get(name) {
-                files.insert(name.clone(), made.clone());
-            } else if let Some(png) = self.png(name) {
-                files.insert(name.clone(), png);
-            }
-        }
-        let files_ms = now_ms() - began;
-        let (rgba, width, height, video, took) = web::still::Still::paint_on_pixel_grid(
-            &html.markup,
-            html.size,
-            scale,
-            web::still::Files(Arc::new(files)),
-            &self.mmt.faces,
-        );
+        self.bml_scale = page.scale;
+        self.bml_keys = page.keys.clone();
+        self.bml_markup = Some(page.html.markup.clone());
+        let scale = page.scale;
+        let paint = Rc::clone(&self.paint);
+        let (drawn, took) = draw_page(page, &mut self.browser.showing(), &mut paint.borrow_mut());
         if zwsdk::plug::host::on("trace") || zwsdk::plug::host::on("times") {
             let total = now_ms() - began;
+            let (width, height) = (drawn.0.width, drawn.0.height);
             self.events.push(Event::Log(format!(
-                "BML のレンダリングに {total:.0} ms（画像 {files_ms:.0}・開く {:.0}・レンダリング {:.0}・二度目 {:.0}・縮め {:.0}、{}x{} → {width}x{height}、倍率 {scale:.3}）",
-                took.open, took.paint, took.second, took.shrink, took.drawn.0, took.drawn.1
+                "BML のレンダリングに {total:.0} ms（画像 {:.0}・開く {:.0}・レンダリング {:.0}・二度目 {:.0}・縮め {:.0}、{}x{} → {width}x{height}、倍率 {scale:.3}）",
+                took.files, took.still.open, took.still.paint, took.still.second, took.still.shrink, took.still.drawn.0, took.still.drawn.1
             )));
         }
-        let video = video.map(|r| Rect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-        });
-        self.bml_markup = Some(html.markup);
-        self.frame = Some((
-            Frame {
-                source: zwsdk::layer::Source::Rgba,
-                width,
-                height,
-                size: (html.size.0 as f32, html.size.1 as f32),
-                aspect: html.aspect.map(|(w, h)| w as f32 / h as f32),
-                invisible,
-                video,
-                c_profile: self.c_profile(),
-                waiting,
-                keys,
-            },
-            rgba,
-        ));
+        self.frame = Some(drawn);
         self.frame_changed = true;
         true
     }
@@ -1069,26 +1075,6 @@ impl Engine {
     }
 
     /// ARIB の PNG は色を文書の色のテーブルで決めるので、テーブルごとに持つ。
-    fn png(&mut self, src: &str) -> Option<Vec<u8>> {
-        let file_name = src.split_once('#').map_or(src, |(name, _)| name);
-        // 名前の無い画像はまだ無い画像（空の名前で参照するとモジュールそのものが返る）。
-        if file_name.trim().is_empty() {
-            return None;
-        }
-        let file = self.browser.file(file_name)?;
-        let clut = self.browser.clut();
-        let stamp = fnv(&file.body, clut_hash(&clut));
-        if let Some((had, png)) = self.pngs.get(src)
-            && *had == stamp
-        {
-            return Some(png.clone());
-        }
-        let decoded = web::picture::decode(&file.content_type, &file.body, src, &clut)?;
-        let png = decoded.png();
-        self.pngs.insert(src.to_owned(), (stamp, png.clone()));
-        Some(png)
-    }
-
     #[doc(hidden)]
     pub fn browser(&mut self) -> &mut bml::Browser {
         &mut self.browser
@@ -1164,6 +1150,114 @@ fn bml_broadcast(b: &Broadcast, caption_shown: u8) -> bml::Broadcast {
         audio: b.audio,
         caption_shown,
     }
+}
+
+/// 文書を描くのに要るもの。エンジンと `browser.sleep`（[`bml::Sleeper`]）が分け合う。
+struct BmlPaint {
+    faces: web::fonts::Faces,
+    pngs: BTreeMap<String, (u64, Vec<u8>)>,
+    area: (u32, u32),
+    c_profile: bool,
+    /// `browser.sleep` が絵を出した。
+    presented: bool,
+}
+
+struct BmlPage {
+    html: bml::document::html::Html,
+    scale: f64,
+    keys: Vec<String>,
+    invisible: bool,
+    waiting: bool,
+}
+
+fn bml_page(showing: &mut bml::Showing<'_>, area: (u32, u32)) -> Option<BmlPage> {
+    let invisible = showing.invisible();
+    let waiting = showing.waiting();
+    let html = showing.html()?;
+    Some(BmlPage {
+        scale: scale_for(area, html.size),
+        keys: showing.used_keys(),
+        html,
+        invisible,
+        waiting,
+    })
+}
+
+/// 画像を揃えるのと、レンダリングにかかった時間。
+struct Took {
+    files: f64,
+    still: web::still::Took,
+}
+
+fn draw_page(
+    page: BmlPage,
+    showing: &mut bml::Showing<'_>,
+    paint: &mut BmlPaint,
+) -> ((Frame, Vec<u8>), Took) {
+    let began = now_ms();
+    let mut files = BTreeMap::new();
+    for name in &page.html.images {
+        if let Some(made) = page.html.made.get(name) {
+            files.insert(name.clone(), made.clone());
+        } else if let Some(png) = png(showing, &mut paint.pngs, name) {
+            files.insert(name.clone(), png);
+        }
+    }
+    let files_ms = now_ms() - began;
+    let (rgba, width, height, video, took) = web::still::Still::paint_on_pixel_grid(
+        &page.html.markup,
+        page.html.size,
+        page.scale,
+        web::still::Files(Arc::new(files)),
+        &paint.faces,
+    );
+    let video = video.map(|r| Rect {
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+    });
+    let frame = Frame {
+        source: zwsdk::layer::Source::Rgba,
+        width,
+        height,
+        size: (page.html.size.0 as f32, page.html.size.1 as f32),
+        aspect: page.html.aspect.map(|(w, h)| w as f32 / h as f32),
+        invisible: page.invisible,
+        video,
+        c_profile: paint.c_profile,
+        waiting: page.waiting,
+        keys: page.keys,
+    };
+    let took = Took {
+        files: files_ms,
+        still: took,
+    };
+    ((frame, rgba), took)
+}
+
+fn png(
+    showing: &mut bml::Showing<'_>,
+    pngs: &mut BTreeMap<String, (u64, Vec<u8>)>,
+    src: &str,
+) -> Option<Vec<u8>> {
+    let file_name = src.split_once('#').map_or(src, |(name, _)| name);
+    // 名前の無い画像はまだ無い画像（空の名前で参照するとモジュールそのものが返る）。
+    if file_name.trim().is_empty() {
+        return None;
+    }
+    let file = showing.file(file_name)?;
+    let clut = showing.clut();
+    let stamp = fnv(&file.body, clut_hash(&clut));
+    if let Some((had, png)) = pngs.get(src)
+        && *had == stamp
+    {
+        return Some(png.clone());
+    }
+    let decoded = web::picture::decode(&file.content_type, &file.body, src, &clut)?;
+    let png = decoded.png();
+    pngs.insert(src.to_owned(), (stamp, png.clone()));
+    Some(png)
 }
 
 fn bml_key(key: Key) -> bml::Key {

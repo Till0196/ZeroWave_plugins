@@ -229,7 +229,7 @@ fn snapshot(browser: &mut Browser, path: &str) {
 }
 
 fn describe(browser: &mut Browser) {
-    let invisible = browser.invisible();
+    let invisible = browser.showing().invisible();
     let laid = browser.laid();
     println!(
         "  置いたもの {} 個、大きさ {:?}、映像だけ {}",

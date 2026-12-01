@@ -13,6 +13,9 @@ mod load;
 pub mod profile;
 mod receive;
 pub mod script;
+mod showing;
+
+pub use showing::{Showing, Sleeper};
 
 use std::collections::BTreeMap;
 
@@ -136,7 +139,7 @@ pub(crate) struct Page {
     pub dirty: bool,
     pub focus: Option<NodeId>,
     /// 決定を押している要素と、離したことにする時刻（`:active`・`activeStyle`）。
-    pub pressed: Option<(NodeId, f64)>,
+    pub pressed: Option<NodeId>,
     pub input_value_at_focus: Option<String>,
     /// 文書が参照する画像の画素の大きさ。まだ届いていない画像は入れない（届いたら読む）。
     pub sizes: BTreeMap<String, (u32, u32)>,
@@ -218,6 +221,7 @@ pub(crate) struct Host {
     /// `NPTReferred`・`TimerFired` を発生させた `beitem`。文書・`subscribe`・時刻を変えると消す。
     pub npt_referred: std::collections::BTreeSet<NodeId>,
     pub timer_fired: std::collections::BTreeSet<NodeId>,
+    pub sleeper: showing::Sleeping,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

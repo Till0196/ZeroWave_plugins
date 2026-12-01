@@ -61,6 +61,7 @@ impl Browser {
             npt_components: std::collections::BTreeSet::new(),
             npt_referred: std::collections::BTreeSet::new(),
             timer_fired: std::collections::BTreeSet::new(),
+            sleeper: showing::Sleeping::default(),
         });
         bindings::install(&mut context);
         Self { context }

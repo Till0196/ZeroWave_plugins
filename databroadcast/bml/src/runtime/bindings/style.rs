@@ -278,7 +278,7 @@ fn style_property_get(this: &JsValue, name: &JsString, context: &mut Context) ->
                 focus: Some(&page.focus_overrides),
                 active: Some(&page.active_overrides),
                 focused: page.focus,
-                pressed: page.pressed.map(|(id, _)| id),
+                pressed: page.pressed,
             },
         );
     }

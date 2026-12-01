@@ -8,12 +8,16 @@ use crate::document::style::{Display, Visibility};
 
 use super::*;
 
-/// 決定を押している間とみなす長さ。キーを離したことは届かない。
-pub(crate) const PRESS_MS: f64 = 150.0;
-
 impl Browser {
+    /// キーを離した。押していた要素の `:active` を解く。
+    pub fn key_up(&mut self, _: Key) {
+        self.release_press();
+        self.finish();
+    }
+
     pub fn key(&mut self, key: Key) {
-        self.release_press(f64::INFINITY);
+        // 離したことが届かないまま次のキーが来ても、前の `:active` は残さない。
+        self.release_press();
         if key == Key::DataButton {
             // d は起動していなければ起動し、起動していれば `DataButtonPressed` を渡すだけ（TR-B14 2.1.10.4）。
             // 文書がまだ届いていなければ覚えて開いたら渡す。
@@ -362,12 +366,10 @@ impl Browser {
             return;
         }
         {
-            let host = self.host();
-            let until = host.now_ms + PRESS_MS;
-            let Some(page) = &mut host.page else {
+            let Some(page) = &mut self.host().page else {
                 return;
             };
-            page.pressed = Some((id, until));
+            page.pressed = Some(id);
             page.dirty = true;
         }
         self.restyle();
@@ -381,12 +383,10 @@ impl Browser {
         }
     }
 
-    pub(super) fn release_press(&mut self, now_ms: f64) {
-        let host = self.host();
-        if let Some(page) = &mut host.page
-            && page.pressed.is_some_and(|(_, until)| until <= now_ms)
+    fn release_press(&mut self) {
+        if let Some(page) = &mut self.host().page
+            && page.pressed.take().is_some()
         {
-            page.pressed = None;
             page.dirty = true;
         }
     }
