@@ -149,6 +149,11 @@ impl Resources {
         component == WEB || self.listed.contains_key(&component)
     }
 
+    /// 一覧にモジュールの無いカルーセル（TR-B14 第二分冊 2.3.1.6）。
+    pub fn is_empty_carousel(&self, component: u16) -> bool {
+        self.listed.get(&component).is_some_and(Vec::is_empty)
+    }
+
     pub fn is_listed(&self, component: u16, module: u16) -> bool {
         component == WEB
             || self

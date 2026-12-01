@@ -41,7 +41,9 @@ impl Browser {
             data_button_pending: false,
             started: false,
             date_mode: 0,
-            pending_focus: None,
+            queued: std::collections::VecDeque::new(),
+            holding: false,
+            draining: false,
             pending_submit: None,
             quit: false,
             pending_subscribe: Vec::new(),
@@ -55,6 +57,9 @@ impl Browser {
             npt: None,
             fired: BTreeMap::new(),
             npt_events: Vec::new(),
+            npt_components: std::collections::BTreeSet::new(),
+            npt_referred: std::collections::BTreeSet::new(),
+            timer_fired: std::collections::BTreeSet::new(),
         });
         bindings::install(&mut context);
         Self { context }

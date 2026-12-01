@@ -136,16 +136,22 @@ impl Browser {
                 _ => {}
             }
         }
-        // `accesskey`（STD-B24 第二編 付属 2 5.4.4.6）：割り当てた要素があれば決定を押したことにする。
+        let in_input = focus.is_some_and(|focus| {
+            self.host()
+                .page
+                .as_ref()
+                .and_then(|page| page.document.element(focus))
+                .is_some_and(|e| e.name == "input")
+        });
+        // `accesskey`（STD-B24 第二分冊 (2/2) 付属 1 A1-5.4.2.3）：割り当てた要素があれば決定を押したことにする。
         // 順は keydown → フォーカスを移す → keyup → keydown（決定）→ click → keyup（決定）。
+        // 数字は accesskey にならない。入力欄にフォーカスがあると「戻る」の accesskey は効かない（付属 2 表 5-9、A2-5.1.9）。
         let access = match key {
+            Key::Back if !in_input => Some("X"),
             Key::Blue => Some("B"),
             Key::Red => Some("R"),
             Key::Green => Some("G"),
             Key::Yellow => Some("Y"),
-            Key::Digit(n) => {
-                Some(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][usize::from(n.min(9))])
-            }
             _ => None,
         };
         let access_target = access.and_then(|access| {
@@ -174,25 +180,19 @@ impl Browser {
             {
                 return true;
             }
-            let onclick = self.host().page.as_ref().and_then(|page| {
-                page.document
-                    .element(target)
-                    .and_then(|e| e.attribute("onclick").map(str::to_owned))
-            });
-            if let Some(onclick) = onclick {
-                let event = Event {
-                    kind: "click".into(),
-                    target: Some(target),
-                    ..Default::default()
-                };
-                if self.run_handler(&onclick, event) {
-                    return true;
-                }
+            // click は決定の keydown の後にフォーカスのある要素（B′）へ。
+            let Some(target) = self.host().page.as_ref().and_then(|page| page.focus) else {
+                return true;
+            };
+            if self.activate(target) {
+                return true;
             }
             self.fire_key(target, "onkeyup", Key::Enter.code());
             return true;
         }
-        if let (Key::Digit(digit), Some(focus)) = (key, focus) {
+        if let Some(focus) = focus
+            && matches!(key, Key::Digit(_) | Key::Back)
+        {
             let host = self.host();
             if let Some(page) = &mut host.page
                 && let Some(element) = page.document.element_mut(focus)
@@ -201,18 +201,23 @@ impl Browser {
                 && element.attribute("readonly").is_none()
                 && element.attribute("disabled").is_none()
             {
-                // `indirect` の入力画面は無いので、`direct` と同じく数字を入れる。
-                {
-                    let most: usize = element
-                        .attribute("maxlength")
-                        .and_then(|max| max.parse().ok())
-                        .unwrap_or(usize::MAX);
-                    let mut value = element.attribute("value").unwrap_or("").to_owned();
-                    if value.chars().count() < most {
+                // `indirect` の入力画面は無いので、`direct` と同じく数字を入れる。「戻る」は一字消す（付属 2 表 5-10）。
+                let most: usize = element
+                    .attribute("maxlength")
+                    .and_then(|max| max.parse().ok())
+                    .unwrap_or(usize::MAX);
+                let mut value = element.attribute("value").unwrap_or("").to_owned();
+                let changed = match key {
+                    Key::Digit(digit) if value.chars().count() < most => {
                         value.push(char::from(b'0' + digit));
-                        element.set_attribute("value", &value);
-                        page.dirty = true;
+                        true
                     }
+                    Key::Back => value.pop().is_some(),
+                    _ => false,
+                };
+                if changed {
+                    element.set_attribute("value", &value);
+                    page.dirty = true;
                 }
             }
         }
@@ -278,63 +283,74 @@ impl Browser {
         }
         if key == Key::Enter
             && let Some(focus) = self.host().page.as_ref().and_then(|p| p.focus)
+            && self.activate(focus)
         {
-            // `submit` の入力欄で決定 → 囲む `form` の `onsubmit`（TR-B14 第三分冊 表 7-13）。
-            let submit = {
-                let host = self.host();
-                let page = host.page.as_ref().unwrap();
-                page.document
-                    .element(focus)
-                    .filter(|e| e.name == "input" && e.attribute("type") == Some("submit"))
-                    .and_then(|_| {
-                        page.document.ancestors(focus).find_map(|ancestor| {
-                            page.document
-                                .element(ancestor)
-                                .filter(|e| e.name == "form")
-                                .and_then(|form| {
-                                    form.attribute("onsubmit").map(|h| (ancestor, h.to_owned()))
-                                })
-                        })
+            return true;
+        }
+        false
+    }
+
+    /// 決定で要素を選んだ：`submit` なら `form` の `onsubmit`、`onclick`、`a` なら `href` へ。
+    fn activate(&mut self, focus: NodeId) -> bool {
+        // `submit` の入力欄で決定 → 囲む `form` の `onsubmit`（TR-B14 第三分冊 表 7-13）。
+        let submit = {
+            let host = self.host();
+            let Some(page) = host.page.as_ref() else {
+                return false;
+            };
+            page.document
+                .element(focus)
+                .filter(|e| e.name == "input" && e.attribute("type") == Some("submit"))
+                .and_then(|_| {
+                    page.document.ancestors(focus).find_map(|ancestor| {
+                        page.document
+                            .element(ancestor)
+                            .filter(|e| e.name == "form")
+                            .and_then(|form| {
+                                form.attribute("onsubmit").map(|h| (ancestor, h.to_owned()))
+                            })
                     })
+                })
+        };
+        if let Some((form, handler)) = submit {
+            let event = Event {
+                kind: "submit".into(),
+                target: Some(form),
+                ..Default::default()
             };
-            if let Some((form, handler)) = submit {
-                let event = Event {
-                    kind: "submit".into(),
-                    target: Some(form),
-                    ..Default::default()
-                };
-                if self.run_handler(&handler, event) {
-                    return true;
-                }
-            }
-            let (onclick, href) = {
-                let host = self.host();
-                let page = host.page.as_ref().unwrap();
-                let element = page.document.element(focus);
-                (
-                    element.and_then(|e| e.attribute("onclick").map(str::to_owned)),
-                    element
-                        .filter(|e| e.name == "a")
-                        .and_then(|e| e.attribute("href").map(str::to_owned)),
-                )
-            };
-            if let Some(onclick) = onclick {
-                let event = Event {
-                    kind: "click".into(),
-                    target: Some(focus),
-                    ..Default::default()
-                };
-                if self.run_handler(&onclick, event) {
-                    return true;
-                }
-            }
-            if let Some(href) = href
-                && !href.is_empty()
-                && !href.starts_with('#')
-            {
-                self.launch(&href);
+            if self.run_handler(&handler, event) {
                 return true;
             }
+        }
+        let (onclick, href) = {
+            let host = self.host();
+            let Some(page) = host.page.as_ref() else {
+                return false;
+            };
+            let element = page.document.element(focus);
+            (
+                element.and_then(|e| e.attribute("onclick").map(str::to_owned)),
+                element
+                    .filter(|e| e.name == "a")
+                    .and_then(|e| e.attribute("href").map(str::to_owned)),
+            )
+        };
+        if let Some(onclick) = onclick {
+            let event = Event {
+                kind: "click".into(),
+                target: Some(focus),
+                ..Default::default()
+            };
+            if self.run_handler(&onclick, event) {
+                return true;
+            }
+        }
+        if let Some(href) = href
+            && !href.is_empty()
+            && !href.starts_with('#')
+        {
+            self.launch(&href);
+            return true;
         }
         false
     }
@@ -394,85 +410,110 @@ impl Browser {
     }
 
     pub(crate) fn focus(&mut self, next: Option<NodeId>) -> bool {
-        let (previous, change, blur, focus_handler) = {
-            let host = self.host();
-            let Some(page) = &mut host.page else {
-                return false;
+        self.host().move_focus(next);
+        self.run_queued()
+    }
+
+    /// 同期キューの handler を順に。handler の中で積まれた物も同じ回で（入れ子では回さない）。
+    pub(super) fn run_queued(&mut self) -> bool {
+        const MOST: usize = 64;
+        if self.host().holding || self.host().draining {
+            return false;
+        }
+        self.host().draining = true;
+        let mut leaving = false;
+        for _ in 0..MOST {
+            let Some((handler, event)) = self.host().queued.pop_front() else {
+                break;
             };
-            if page.focus == next {
-                return false;
+            if self.run_handler(&handler, event) {
+                leaving = true;
+                break;
             }
-            let previous = page.focus;
-            page.focus = next;
-            page.pressed = None;
-            page.dirty = true;
-            // `onchange` は値がフォーカスを得たときと違えば、`onblur` より先
-            // （TR-B14 第一分冊 表 5-9 注 2）。
-            let change = previous.and_then(|id| {
-                let element = page.document.element(id)?;
-                if element.name != "input" {
-                    return None;
-                }
-                let now = element.attribute("value").unwrap_or("").to_owned();
-                let was = page.input_value_at_focus.take().unwrap_or_default();
-                if now == was {
-                    return None;
-                }
-                element.attribute("onchange").map(str::to_owned)
-            });
-            let blur = previous.and_then(|id| {
-                page.document.element(id).and_then(|e| {
-                    e.attribute("onblur")
-                        .or_else(|| e.attribute("bml:onblur"))
-                        .map(str::to_owned)
-                })
-            });
-            let focus_handler = next.and_then(|id| {
-                page.document.element(id).and_then(|e| {
-                    e.attribute("onfocus")
-                        .or_else(|| e.attribute("bml:onfocus"))
-                        .map(str::to_owned)
-                })
-            });
-            page.input_value_at_focus = next.and_then(|id| {
-                page.document
-                    .element(id)
-                    .filter(|e| e.name == "input")
-                    .map(|e| e.attribute("value").unwrap_or("").to_owned())
-            });
-            (previous, change, blur, focus_handler)
+        }
+        // フォーカスを移し合う handler で回り続けないよう、上限を超えた分は捨てる。
+        let host = self.host();
+        host.draining = false;
+        host.queued.clear();
+        leaving
+    }
+}
+
+impl Host {
+    /// フォーカスをすぐ移し、change・blur・focus の handler を同期キューへ積む。移らなければ偽。
+    pub(crate) fn move_focus(&mut self, next: Option<NodeId>) -> bool {
+        let Some(page) = &mut self.page else {
+            return false;
         };
-        if let Some(handler) = change {
-            let event = Event {
-                kind: "change".into(),
-                target: previous,
-                ..Default::default()
-            };
-            if self.run_handler(&handler, event) {
-                return true;
+        if page.focus == next {
+            return false;
+        }
+        let previous = page.focus;
+        page.focus = next;
+        page.pressed = None;
+        page.dirty = true;
+        // `onchange` は値がフォーカスを得たときと違えば、`onblur` より先
+        // （TR-B14 第一分冊 表 5-9 注 2）。
+        let change = previous.and_then(|id| {
+            let element = page.document.element(id)?;
+            if element.name != "input" {
+                return None;
+            }
+            let now = element.attribute("value").unwrap_or("").to_owned();
+            let was = page.input_value_at_focus.take().unwrap_or_default();
+            if now == was {
+                return None;
+            }
+            element.attribute("onchange").map(str::to_owned)
+        });
+        let blur = previous.and_then(|id| {
+            page.document.element(id).and_then(|e| {
+                e.attribute("onblur")
+                    .or_else(|| e.attribute("bml:onblur"))
+                    .map(str::to_owned)
+            })
+        });
+        let focus = next.and_then(|id| {
+            page.document.element(id).and_then(|e| {
+                e.attribute("onfocus")
+                    .or_else(|| e.attribute("bml:onfocus"))
+                    .map(str::to_owned)
+            })
+        });
+        page.input_value_at_focus = next.and_then(|id| {
+            page.document
+                .element(id)
+                .filter(|e| e.name == "input")
+                .map(|e| e.attribute("value").unwrap_or("").to_owned())
+        });
+        for (handler, kind, target) in [
+            (change, "change", previous),
+            (blur, "blur", previous),
+            (focus, "focus", next),
+        ] {
+            if let Some(handler) = handler {
+                let event = Event {
+                    kind: kind.into(),
+                    target,
+                    ..Default::default()
+                };
+                self.queued.push_back((handler, event));
             }
         }
-        if let Some(handler) = blur {
-            let event = Event {
-                kind: "blur".into(),
-                target: previous,
-                ..Default::default()
-            };
-            if self.run_handler(&handler, event) {
-                return true;
-            }
+        true
+    }
+
+    /// スクリプトの `focus()`：`disabled` の入力欄や見えない要素へは移らない（付属 1 A1-5.3.1.3）。
+    pub(crate) fn focus_from_script(&mut self, next: NodeId) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        if page.dirty {
+            page.restyle();
         }
-        if let Some(handler) = focus_handler {
-            let event = Event {
-                kind: "focus".into(),
-                target: next,
-                ..Default::default()
-            };
-            if self.run_handler(&handler, event) {
-                return true;
-            }
+        if page.styles.len() > next.0 && focusable(page, next) {
+            self.move_focus(Some(next));
         }
-        false
     }
 }
 

@@ -210,16 +210,15 @@ impl Browser {
                 (id, handler)
             };
             let _ = due.0;
-            let event = Event {
-                kind: "TimerFired".into(),
-                ..Default::default()
-            };
-            if self.run_handler(&due.1, event) {
+            // `setInterval` の関数の中の currentEvent は type が undefined、target が null（STD-B24 第二分冊 (2/2) 付属 2 表 4-16 注）。
+            if self.run_handler(&due.1, Event::default()) {
                 break;
             }
         }
         self.finish();
         self.fire_due_npt_events();
+        self.finish();
+        self.fire_timer_items();
         self.finish();
         self.stop_media_if_over(now_ms);
         self.advance_marquees(now_ms);
@@ -377,17 +376,38 @@ impl Browser {
             .collect()
     }
 
-    pub fn npt_reference(&mut self, npt: i64) {
-        let now = self.host().now_ms;
-        let first = self.host().npt.is_none();
-        self.host().npt = Some((npt, now));
+    /// NPT の参照が届いた。`NPTReferred` は `beitem` ごとに一度、`es_ref` のコンポーネント
+    /// （無ければ文書のコンポーネント）のものだけ（TR-B14 第二分冊 2.3.4.5）。
+    pub fn npt_reference(&mut self, component: u16, npt: i64) {
+        let host = self.host();
+        host.npt = Some((npt, host.now_ms));
+        host.npt_components.insert(component);
         self.fire_due_npt_events();
         self.finish();
-        if !first {
-            return;
-        }
-        let handlers = self.subscribed("NPTReferred", |_| true);
+        self.fire_timer_items();
+        self.finish();
+        self.fire_npt_referred();
+        self.finish();
+    }
+
+    pub(super) fn fire_npt_referred(&mut self) -> bool {
+        let (base, page_component, known) = {
+            let host = self.host();
+            let base = host.page.as_ref().map_or(String::new(), |p| p.name.clone());
+            let page_component = Resources::locate("", &base).map(|l| l.component);
+            (base, page_component, host.npt_components.clone())
+        };
+        let handlers = self.subscribed("NPTReferred", |item| {
+            let wanted = match item.attribute("es_ref") {
+                Some(es_ref) => Resources::component_of(&base, es_ref),
+                None => page_component,
+            };
+            wanted.is_some_and(|wanted| known.contains(&wanted))
+        });
         for (target, handler) in handlers {
+            if !self.host().npt_referred.insert(target) {
+                continue;
+            }
             let event = Event {
                 kind: "NPTReferred".into(),
                 target: Some(target),
@@ -395,10 +415,58 @@ impl Browser {
                 ..Default::default()
             };
             if self.run_handler(&handler, event) {
-                break;
+                return true;
             }
         }
-        self.finish();
+        false
+    }
+
+    /// `beitem` の `TimerFired`。過ぎた時刻はすぐ。同時に効くのは 8 つまで（TR-B14 第二分冊 5.7.5）。
+    pub(super) fn fire_timer_items(&mut self) -> bool {
+        let (playing, received, npt_ms) = {
+            let host = self.host();
+            let machine = crate::runtime::clock::BmlClock::machine_millis();
+            let stream = host.stream_offset_ms.unwrap_or(0);
+            // absolute は再生している時刻、origAbsolute は受信した時刻（STD-B24 第二分冊 (1/2) 表 5-6）。
+            let playing = machine + if host.clock_as_now { stream } else { 0 };
+            let npt_ms = host
+                .npt
+                .map(|(reference, at)| (reference as f64 + (host.now_ms - at) * 90.0) / 90.0);
+            (playing, machine + stream, npt_ms)
+        };
+        let handlers = self.subscribed("TimerFired", |_| true);
+        for (target, handler) in handlers.into_iter().take(8) {
+            let due = {
+                let host = self.host();
+                let Some(item) = host.page.as_ref().and_then(|p| p.document.element(target)) else {
+                    continue;
+                };
+                let value = item.attribute("time_value").unwrap_or("").trim();
+                match item.attribute("time_mode") {
+                    Some("absolute") => jst_millis(value).is_some_and(|at| at <= playing),
+                    Some("origAbsolute") => jst_millis(value).is_some_and(|at| at <= received),
+                    Some("NPT") => value
+                        .parse::<f64>()
+                        .ok()
+                        .zip(npt_ms)
+                        .is_some_and(|(at, now)| at <= now),
+                    _ => false,
+                }
+            };
+            if !due || !self.host().timer_fired.insert(target) {
+                continue;
+            }
+            let event = Event {
+                kind: "TimerFired".into(),
+                target: Some(target),
+                status: Some(0),
+                ..Default::default()
+            };
+            if self.run_handler(&handler, event) {
+                return true;
+            }
+        }
+        false
     }
 
     fn stop_media_if_over(&mut self, now_ms: f64) {
@@ -433,12 +501,26 @@ impl Browser {
         }
         // ロックはそのコンポーネントのデータイベントが変わったら外れる（lockModuleOnMemoryEx）。
         self.host().locked.retain(|lock| lock.key.0 != component);
+        // 出している文書のコンポーネントのものだけ。モジュールの無いカルーセルになったら status 1
+        // （TR-B14 第二分冊 5.7.5、2.3.1.6）。
+        let (current, empty) = {
+            let host = self.host();
+            let current = host
+                .page
+                .as_ref()
+                .and_then(|page| Resources::locate("", &page.name))
+                .map(|located| located.component);
+            (current, host.resources.is_empty_carousel(component))
+        };
+        if current != Some(component) {
+            return;
+        }
         let handlers = self.subscribed("DataEventChanged", |_| true);
         for (target, handler) in handlers {
             let event = Event {
                 kind: "DataEventChanged".into(),
                 target: Some(target),
-                status: Some(0),
+                status: Some(i32::from(empty)),
                 ..Default::default()
             };
             if self.run_handler(&handler, event) {
@@ -447,4 +529,21 @@ impl Browser {
         }
         self.finish();
     }
+}
+
+/// `time_value` の `YYYYMMDDhhmmss`（日本時間）を UNIX のミリ秒に。
+fn jst_millis(value: &str) -> Option<i64> {
+    if value.len() != 14 || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let part = |from: usize, to: usize| value[from..to].parse::<u32>().ok();
+    let year = i64::from(part(0, 4)?);
+    let (month, day) = (part(4, 6)?, part(6, 8)?);
+    let seconds =
+        i64::from(part(8, 10)?) * 3600 + i64::from(part(10, 12)?) * 60 + i64::from(part(12, 14)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = crate::runtime::clock::days_from_civil(year, month, day);
+    Some((days * 86_400 + seconds - i64::from(crate::runtime::clock::JST_OFFSET_SECONDS)) * 1000)
 }

@@ -64,7 +64,8 @@ impl Key {
     fn group(self) -> &'static str {
         match self {
             Self::Digit(_) => "numeric-tuning",
-            Self::DataButton => "data-button",
+            // 色ボタンは data-button（STD-B24 第二分冊 (1/2) 表 5-12）。
+            Self::Blue | Self::Red | Self::Green | Self::Yellow | Self::DataButton => "data-button",
             _ => "basic",
         }
     }
@@ -191,8 +192,12 @@ pub(crate) struct Host {
     pub clock: std::rc::Rc<crate::runtime::clock::BmlClock>,
     pub stream_offset_ms: Option<i64>,
     pub clock_as_now: bool,
-    /// スクリプトが移したフォーカス。`onfocus` が走るので handler の外で効かせる。
-    pub pending_focus: Option<Option<NodeId>>,
+    /// フォーカスの移動で起きた change・blur・focus。フォーカスはすぐ移し、handler はスクリプトを抜けてから順に
+    /// （STD-B24 第二分冊 (2/2) 付属 1 A1-5.4.4）。
+    pub queued: std::collections::VecDeque<(String, Event)>,
+    /// 文書のグローバルコードの間は、最初のフォーカスの onfocus をグローバルコードの後まで待たせる（付属 1 A1-5.1.3）。
+    pub holding: bool,
+    pub draining: bool,
     pub pending_submit: Option<NodeId>,
     pub quit: bool,
     pub pending_subscribe: Vec<NodeId>,
@@ -207,6 +212,10 @@ pub(crate) struct Host {
     /// `beitem` と message_id ごとの最後に発生させたバージョン（TR-B14 3-2-46）。
     pub fired: BTreeMap<(NodeId, u8), u8>,
     pub npt_events: Vec<NptEvent>,
+    pub npt_components: std::collections::BTreeSet<u16>,
+    /// `NPTReferred`・`TimerFired` を発生させた `beitem`。文書・`subscribe`・時刻を変えると消す。
+    pub npt_referred: std::collections::BTreeSet<NodeId>,
+    pub timer_fired: std::collections::BTreeSet<NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,6 +367,9 @@ mod tests;
 
 #[cfg(test)]
 mod event_message_tests;
+
+#[cfg(test)]
+mod dom_event_tests;
 
 #[cfg(test)]
 mod cdata_sibling_tests;

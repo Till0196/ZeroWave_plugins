@@ -317,13 +317,21 @@ fn attribute_get(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
             .element(id)
             .and_then(|e| e.attribute(&name).map(str::to_owned))
     });
-    Ok(match value {
-        Some(value) if name == "maxlength" => {
-            JsValue::from(value.parse::<f64>().unwrap_or(f64::NAN))
+    // `beitem` の messageId などは unsigned short。省いたときは 255・255・0（STD-B24 第二分冊 (1/2) 7.1.6.2）。
+    let number_default = match name.as_str() {
+        "maxlength" => Some(-1),
+        "message_id" | "message_version" => Some(255),
+        "message_group_id" | "language_tag" => Some(0),
+        _ => None,
+    };
+    Ok(match (value, number_default) {
+        (Some(value), Some(default)) if value.trim().is_empty() && name != "maxlength" => {
+            JsValue::from(default)
         }
-        Some(value) => js(&value),
-        None if name == "maxlength" => JsValue::from(-1),
-        None => js(""),
+        (Some(value), Some(_)) => JsValue::from(value.trim().parse::<f64>().unwrap_or(f64::NAN)),
+        (Some(value), None) => js(&value),
+        (None, Some(default)) => JsValue::from(default),
+        (None, None) => js(""),
     })
 }
 
@@ -357,6 +365,11 @@ fn attribute_set(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     }
     if name == "es_ref" {
         host.fired.retain(|(node, _), _| *node != id);
+        host.npt_referred.remove(&id);
+    }
+    if name == "time_mode" || name == "time_value" {
+        host.timer_fired.remove(&id);
+        host.pending_subscribe.push(id);
     }
     match audio {
         Some(Some(data)) => request_audio(host, &data),
@@ -402,6 +415,8 @@ fn flag_set(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
             host.pending_subscribe.push(id);
             // 立て直した `beitem` は、発生させたバージョンを忘れる。
             host.fired.retain(|(node, _), _| *node != id);
+            host.npt_referred.remove(&id);
+            host.timer_fired.remove(&id);
         }
     }
     Ok(JsValue::undefined())
@@ -553,8 +568,7 @@ fn focus_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
     let Some(id) = node_of(this, context) else {
         return Ok(JsValue::undefined());
     };
-    // フォーカスの移動は onfocus を呼ぶので、スクリプトの外で。
-    host(context).pending_focus = Some(Some(id));
+    host(context).focus_from_script(id);
     Ok(JsValue::undefined())
 }
 
@@ -568,7 +582,7 @@ fn blur_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResul
         .as_ref()
         .is_some_and(|page| page.focus == Some(id))
     {
-        host.pending_focus = Some(None);
+        host.move_focus(None);
     }
     Ok(JsValue::undefined())
 }
