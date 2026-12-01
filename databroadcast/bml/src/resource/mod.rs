@@ -186,6 +186,11 @@ impl Resources {
         self.web.get_mut().clear();
     }
 
+    /// PMT を受け取ったか。
+    pub fn knows_components(&self) -> bool {
+        !self.components.is_empty()
+    }
+
     /// コンポーネントが放送に乗っているか（`detectComponent`）。PMT を受け取っていなければ届いた物で判断する。
     pub fn has_component(&self, component: u16) -> bool {
         if component == WEB {

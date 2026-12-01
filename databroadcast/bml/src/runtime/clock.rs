@@ -25,6 +25,8 @@ impl HostHooks for Jst {
 pub struct BmlClock {
     base_ms: f64,
     offset_ms: Cell<i64>,
+    /// `browser.sleep` が待ち終わる機械の時刻。それまでの `Date` はこの時刻で止める。
+    held_until_ms: Cell<i64>,
 }
 
 impl Default for BmlClock {
@@ -38,11 +40,17 @@ impl BmlClock {
         Self {
             base_ms: zwsdk::plug::host::monotonic_ms(),
             offset_ms: Cell::new(0),
+            held_until_ms: Cell::new(i64::MIN),
         }
     }
 
     pub fn set_offset_ms(&self, offset: i64) {
         self.offset_ms.set(offset);
+    }
+
+    pub fn hold_for(&self, millis: i64) {
+        let from = Self::machine_millis().max(self.held_until_ms.get());
+        self.held_until_ms.set(from.saturating_add(millis));
     }
 
     pub fn machine_millis() -> i64 {
@@ -59,7 +67,7 @@ impl Clock for BmlClock {
     }
 
     fn system_time_millis(&self) -> i64 {
-        Self::machine_millis() + self.offset_ms.get()
+        Self::machine_millis().max(self.held_until_ms.get()) + self.offset_ms.get()
     }
 }
 

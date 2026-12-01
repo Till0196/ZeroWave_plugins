@@ -127,36 +127,34 @@ fn table_object(context: &mut Context, index: usize) -> JsObject {
     object.build()
 }
 
-fn table_number(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let Some(index) = table_of(this, context) else {
-        return nan();
-    };
-    let row = number(args.first(), context) as usize;
-    let column = number(args.get(1), context) as usize;
-    let value = host(context).tables[index]
+/// 行と列。負や NaN は失敗で、行 0 と読み替えない（STD-B24 第二分冊 (2/2) 付属 2 A2-5.4.2.2）。
+fn cell_of(this: &JsValue, args: &[JsValue], context: &mut Context) -> Option<table::Cell> {
+    let index = table_of(this, context)?;
+    let row = number(args.first(), context);
+    let column = number(args.get(1), context);
+    if row.is_nan() || column.is_nan() || row < 0.0 || column < 0.0 {
+        return None;
+    }
+    host(context).tables[index]
         .rows
-        .get(row)
-        .and_then(|cells| cells.get(column))
-        .map_or(f64::NAN, table::Cell::number);
+        .get(row as usize)?
+        .get(column as usize)
+        .cloned()
+}
+
+fn table_number(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let value = cell_of(this, args, context).map_or(f64::NAN, |cell| cell.number());
     Ok(JsValue::from(value))
 }
 
+/// 郵便番号の欄は null（STD-B24 第二分冊 (2/2) 付属 2 7.5.2.4）。
 fn table_string(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let Some(index) = table_of(this, context) else {
-        return Ok(JsValue::null());
-    };
-    let row = number(args.first(), context) as usize;
-    let column = number(args.get(1), context) as usize;
-    let text = host(context).tables[index]
-        .rows
-        .get(row)
-        .and_then(|cells| cells.get(column))
-        .map(|cell| match cell {
-            table::Cell::Boolean(value) => value.to_string(),
-            table::Cell::Number(value) => value.to_string(),
-            table::Cell::Text(text) => text.clone(),
-            table::Cell::Zip(_) => String::new(),
-        });
+    let text = cell_of(this, args, context).and_then(|cell| match cell {
+        table::Cell::Boolean(value) => Some(value.to_string()),
+        table::Cell::Number(value) => Some(value.to_string()),
+        table::Cell::Text(text) => Some(text),
+        table::Cell::Zip(_) => None,
+    });
     Ok(text.map_or(JsValue::null(), |t| js(&t)))
 }
 
@@ -203,7 +201,12 @@ fn table_search(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let conditions = rest.len() - 3;
     let any = rest[conditions].to_boolean();
     let limit = number(rest.get(conditions + 1), context);
-    let Some(out) = rest.get(conditions + 2).and_then(JsValue::as_object) else {
+    // resultArray は Array でなければ失敗（STD-B24 第二分冊 (2/2) 付属 2 A2-5.5.2.6）。
+    let Some(out) = rest
+        .get(conditions + 2)
+        .and_then(JsValue::as_object)
+        .filter(|object| object.is_array())
+    else {
         return nan();
     };
     if !limit.is_finite() || limit < 1.0 {

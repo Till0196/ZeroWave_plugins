@@ -234,5 +234,6 @@ impl Browser {
         for slot in &mut host.ureg {
             slot.clear();
         }
+        host.new_group = true;
     }
 }

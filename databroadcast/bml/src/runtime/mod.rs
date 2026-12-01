@@ -206,6 +206,8 @@ pub(crate) struct Host {
     pub waiting_module: Option<(u16, u16)>,
     pub seed: u64,
     pub watched: BTreeMap<NodeId, (bool, Option<u8>)>,
+    /// 選局のあと最初の文書を開くときに `Ureg[0]` へ service_id を書く。
+    pub new_group: bool,
     pub data_events: BTreeMap<u16, u8>,
     pub media_ends: Option<(f64, Option<NodeId>)>,
     pub npt: Option<(i64, f64)>,
@@ -342,13 +344,21 @@ impl Host {
         before != self.timers.len()
     }
 
+    /// 止まっているものを止める・動いているものを動かすのは失敗。動かしたらそこから間隔をまるごと待つ
+    /// （STD-B24 第二分冊 (2/2) 付属 2 7.6.10）。
     pub(crate) fn pause_timer(&mut self, id: u32, paused: bool) -> bool {
-        if let Some(timer) = self.timers.iter_mut().find(|timer| timer.id == id) {
-            timer.paused = paused;
-            true
-        } else {
-            false
+        let now_ms = self.now_ms;
+        let Some(timer) = self.timers.iter_mut().find(|timer| timer.id == id) else {
+            return false;
+        };
+        if timer.paused == paused {
+            return false;
         }
+        timer.paused = paused;
+        if !paused {
+            timer.next_at = now_ms + timer.interval_ms;
+        }
+        true
     }
 
     pub(crate) fn set_text(&mut self, id: NodeId, text: &str) {
@@ -376,3 +386,6 @@ mod cdata_sibling_tests;
 
 #[cfg(test)]
 mod css_media_tests;
+
+#[cfg(test)]
+mod browser_api_tests;

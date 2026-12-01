@@ -43,9 +43,33 @@ impl Cell {
         match self {
             Self::Boolean(value) => f64::from(u8::from(*value)),
             Self::Number(value) => *value as f64,
-            Self::Text(text) => text.trim().parse().unwrap_or(f64::NAN),
+            Self::Text(text) => text_number(text),
             Self::Zip(_) => f64::NAN,
         }
+    }
+}
+
+/// 文字の欄の `toNumber`。ECMAScript の ToNumber と同じく空白だけなら 0、`0x` は十六進
+/// （STD-B24 第二分冊 (2/2) 付属 2 A2-5.4.2.2 表 5-15）。数は整数だけなので小数は切り捨てる。
+fn text_number(text: &str) -> f64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return 0.0;
+    }
+    let value = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).map_or(f64::NAN, |n| n as f64)
+    } else if text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        text.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    };
+    if value.is_finite() {
+        value.trunc()
+    } else {
+        f64::NAN
     }
 }
 

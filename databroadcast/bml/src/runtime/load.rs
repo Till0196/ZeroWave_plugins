@@ -16,6 +16,7 @@ use super::*;
 
 impl Browser {
     pub fn launch(&mut self, name: &str) {
+        self.write_content_group();
         let mut name = name.to_owned();
         for _ in 0..8 {
             match self.load(&name) {
@@ -43,6 +44,19 @@ impl Browser {
                 return;
             };
             name = next;
+        }
+    }
+
+    /// 選局のあと最初の文書を取るとき、`Ureg[0]` に service_id を `0xXXXX` で書く
+    /// （STD-B24 第二分冊 (2/2) 付属 2 A2-5.6.1、TR-B14 第二分冊）。C プロファイルは書かない（TR-B14 第三分冊）。
+    fn write_content_group(&mut self) {
+        let host = self.host();
+        if !host.new_group || host.broadcast.service == 0 {
+            return;
+        }
+        host.new_group = false;
+        if !crate::runtime::profile::is_c() {
+            host.ureg[0] = format!("0x{:04X}", host.broadcast.service);
         }
     }
 
