@@ -185,7 +185,24 @@ pub fn parse(text: &str) -> Document {
             if let Some(&parent) = open.last()
                 && !raw.trim().is_empty()
             {
-                document.push(Some(parent), Kind::Text(unescape(raw)));
+                let kept = open.iter().any(|id| {
+                    document.element(*id).is_some_and(|e| {
+                        matches!(e.name.as_str(), "script" | "style" | "pre" | "textarea")
+                    })
+                });
+                let shown = if kept {
+                    raw.to_owned()
+                } else {
+                    let after_inline = document
+                        .element(parent)
+                        .and_then(|e| e.children.last())
+                        .is_some_and(|previous| match &document.node(*previous).kind {
+                            Kind::Element(e) => matches!(e.name.as_str(), "span" | "a"),
+                            Kind::Text(_) => true,
+                        });
+                    collapse_controls(raw, after_inline, continues_inline(&text[end..]))
+                };
+                document.push(Some(parent), Kind::Text(unescape(&shown)));
             }
             at = end;
             continue;
@@ -255,6 +272,51 @@ pub fn parse(text: &str) -> Document {
         document.push(Some(id), Kind::Text(String::new()));
     }
     document
+}
+
+/// 文字の中の制御符号（改行・空白など）の並び（STD-B24 第二分冊 付属2 A2-5.3.2 表 5-11・5-12）。
+/// 開始タグの直後・終了タグの直前・`br` の後・二バイト文字の間は捨て、ほかは空白一つにする。
+/// span・a の後なら先頭を、span・a・br の前なら末尾を空白一つで残す。
+fn collapse_controls(raw: &str, after_inline: bool, before_inline: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending = false;
+    let mut previous: Option<char> = None;
+    for letter in raw.chars() {
+        if letter <= ' ' {
+            pending = true;
+            continue;
+        }
+        if pending {
+            let keep = match previous {
+                None => after_inline,
+                Some(before) => before.is_ascii() || letter.is_ascii(),
+            };
+            if keep {
+                out.push(' ');
+            }
+            pending = false;
+        }
+        out.push(letter);
+        previous = Some(letter);
+    }
+    if pending && before_inline && previous.is_some() {
+        out.push(' ');
+    }
+    out
+}
+
+/// 文字の後に続くのが span・a・br の開始タグか、CDATA などの続きか。
+fn continues_inline(rest: &str) -> bool {
+    if rest.starts_with("<!") {
+        return true;
+    }
+    let name: String = rest
+        .strip_prefix('<')
+        .unwrap_or("")
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
+        .collect();
+    matches!(name.as_str(), "span" | "a" | "br")
 }
 
 fn tag_end(rest: &str) -> Option<usize> {
@@ -422,5 +484,45 @@ mod cdata_tests {
         let p = document.first_named("p").unwrap();
         let children = &document.element(p).unwrap().children;
         assert_eq!(children.len(), 2, "{children:?}");
+    }
+}
+
+#[cfg(test)]
+mod control_code_tests {
+    use super::*;
+
+    fn text(markup: &str) -> String {
+        let document = parse(markup);
+        let p = document.by_id("p").unwrap();
+        document.text_of(p)
+    }
+
+    #[test]
+    fn control_code_runs_are_dropped_or_made_one_space() {
+        assert_eq!(
+            text("<bml><p id=\"p\">\n  天気\n  ニュース\n</p></bml>"),
+            "天気ニュース"
+        );
+        assert_eq!(
+            text("<bml><p id=\"p\">abc<br/>\n   def</p></bml>"),
+            "abcdef"
+        );
+        assert_eq!(text("<bml><p id=\"p\">a  \n b\tc</p></bml>"), "a b c");
+        assert_eq!(text("<bml><p id=\"p\">気温 12℃</p></bml>"), "気温 12℃");
+        assert_eq!(
+            text("<bml><p id=\"p\">ab\n<span>cd</span>\n ef\n</p></bml>"),
+            "ab cd ef"
+        );
+        assert_eq!(
+            text("<bml><p id=\"p\"><![CDATA[a\n  b]]></p></bml>"),
+            "a\n  b"
+        );
+    }
+
+    #[test]
+    fn scripts_keep_their_line_breaks() {
+        let document = parse("<bml><script>var a = 1\n// x\nvar b = 2</script></bml>");
+        let script = document.first_named("script").unwrap();
+        assert_eq!(document.text_of(script), "var a = 1\n// x\nvar b = 2");
     }
 }

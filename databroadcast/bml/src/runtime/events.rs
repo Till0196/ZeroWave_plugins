@@ -167,6 +167,7 @@ impl Browser {
     pub fn tick(&mut self, now_ms: f64) {
         const TIMERS_PER_TICK: usize = 64;
         self.host().now_ms = now_ms;
+        self.release_press(now_ms);
         // 届く前に押された d を、開いた文書へ（待っている間は待つ）。
         if self.host().data_button_pending
             && self.is_open()

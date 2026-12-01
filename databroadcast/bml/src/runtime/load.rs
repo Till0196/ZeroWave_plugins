@@ -174,6 +174,7 @@ impl Browser {
                 laid: Laid::default(),
                 dirty: true,
                 focus: None,
+                pressed: None,
                 input_value_at_focus: None,
                 sizes: BTreeMap::new(),
             });
@@ -447,7 +448,9 @@ impl Browser {
             &style::Scripted {
                 normal: Some(&page.overrides),
                 focus: Some(&page.focus_overrides),
+                active: Some(&page.active_overrides),
                 focused: page.focus,
+                pressed: page.pressed.map(|(id, _)| id),
             },
         );
     }

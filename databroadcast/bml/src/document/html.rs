@@ -225,21 +225,21 @@ fn block(scene: &Scene<'_>, id: NodeId, out: &mut String, html: &mut Html) {
     } else {
         css.push_str("visibility:visible;");
     }
-    if style.z_index != 0 {
-        css.push_str(&format!("z-index:{};", style.z_index));
-    }
     let paints = !(hidden && container);
     let background = clut.colour(style.background);
     if paints && background[3] != 0 {
         css.push_str(&format!("background-color:{};", colour_css(background)));
     }
-    if style.border_style == BorderStyle::Solid && style.border_width > 0.0 {
+    let bordered = style.border_style != BorderStyle::None && style.border_width > 0.0;
+    // 点線・破線は別に描く（[`dashed_border`]）。ここは場所を取るだけ。
+    let dashed = bordered && style.border_style != BorderStyle::Solid;
+    if bordered {
         css.push_str(&format!(
             "border:{}px solid {};",
             style.border_width,
-            if paints { "" } else { "transparent" }
+            if paints && !dashed { "" } else { "transparent" }
         ));
-        if paints {
+        if paints && !dashed {
             for (side, index) in ["top", "right", "bottom", "left"]
                 .iter()
                 .zip(style.border_colour)
@@ -344,12 +344,14 @@ fn block(scene: &Scene<'_>, id: NodeId, out: &mut String, html: &mut Html) {
             };
             // 折り返しはこちらでマス目を数える（Blitz は行末の全角空白を次の行へ送る）。
             css.push_str("white-space:pre;");
-            out.push_str(&format!("<p style=\"{css}\">"));
+            let (spaced, unspaced) = spacing_box(style);
+            out.push_str(&format!("<p style=\"{css}\">{spaced}"));
             let mut flow = match white_space {
                 WhiteSpace::Nowrap => Flow::unbounded(),
                 _ => Flow::within(style.width),
             };
             inline(scene, id, white_space, &mut flow, out, html);
+            out.push_str(unspaced);
             out.push_str("</p>");
             // 太字は太いウェイトのフォントでレンダリングする。無ければ一画素右にもう一度レンダリングする（受像機も同じ疑似太字）。
             // parley の合成の太字（embolden）は Blitz がレンダリングしないので効かない。
@@ -362,7 +364,7 @@ fn block(scene: &Scene<'_>, id: NodeId, out: &mut String, html: &mut Html) {
                     style.height,
                     if hidden { "hidden" } else { "visible" }
                 );
-                if style.border_style == BorderStyle::Solid && style.border_width > 0.0 {
+                if bordered {
                     twice.push_str(&format!(
                         "border:{}px solid transparent;",
                         style.border_width
@@ -373,12 +375,13 @@ fn block(scene: &Scene<'_>, id: NodeId, out: &mut String, html: &mut Html) {
                 }
                 twice.push_str(&text_css(style, clut));
                 twice.push_str("white-space:pre;");
-                out.push_str(&format!("<p style=\"{twice}\">"));
+                out.push_str(&format!("<p style=\"{twice}\">{spaced}"));
                 let mut flow = match white_space {
                     WhiteSpace::Nowrap => Flow::unbounded(),
                     _ => Flow::within(style.width),
                 };
                 inline(scene, id, white_space, &mut flow, out, html);
+                out.push_str(unspaced);
                 out.push_str("</p>");
             }
         }
@@ -406,10 +409,45 @@ fn block(scene: &Scene<'_>, id: NodeId, out: &mut String, html: &mut Html) {
             out.push_str("</div>");
         }
     }
+    if dashed && paints && !hidden {
+        let padding = if container { [0.0; 4] } else { style.padding };
+        out.push_str(&dashed_border(style, clut, padding));
+    }
 }
 
+/// 点線・破線の枠を、箱に重ねた四つの辺で描く。枠の太さの 1 倍（dotted）か 3 倍（dashed）の線と
+/// 隙間を、辺の始めから交互に描く（Blitz の点線は丸、破線は 2:1）。
+fn dashed_border(style: &Style, clut: &Clut, padding: [f32; 4]) -> String {
+    let thick = style.border_width;
+    let width = style.width.max(0.0) + padding[1] + padding[3] + 2.0 * thick;
+    let height = style.height.max(0.0) + padding[0] + padding[2] + 2.0 * thick;
+    let dash = thick * style.border_style.dash_ratio();
+    let mut out = format!(
+        "<div style=\"left:{}px;top:{}px;width:{width}px;height:{height}px;visibility:visible;\">",
+        style.left, style.top
+    );
+    let edges = [
+        ("to right", 0.0, 0.0, width, thick),
+        ("to bottom", width - thick, 0.0, thick, height),
+        ("to right", 0.0, height - thick, width, thick),
+        ("to bottom", 0.0, 0.0, thick, height),
+    ];
+    for ((direction, left, top, w, h), index) in edges.into_iter().zip(style.border_colour) {
+        let colour = colour_css(clut.colour(index));
+        out.push_str(&format!(
+            "<div style=\"left:{left}px;top:{top}px;width:{w}px;height:{h}px;background-image:repeating-linear-gradient({direction},{colour} 0px,{colour} {dash}px,transparent {dash}px,transparent {}px);\"></div>",
+            dash * 2.0
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
+/// 一行に並べた幅。字間は次の文字があるときだけ足す（STD-B24 第二分冊 付属1 A1-6.3.2：要素の文字の
+/// 最初の前と最後の後には付けない）。行に収まるかも最後の字間を除いて見る。
 struct Flow {
     used: f32,
+    spacing: f32,
     width: Option<f32>,
 }
 
@@ -417,6 +455,7 @@ impl Flow {
     fn unbounded() -> Self {
         Self {
             used: 0.0,
+            spacing: 0.0,
             width: None,
         }
     }
@@ -424,23 +463,33 @@ impl Flow {
     fn within(width: f32) -> Self {
         Self {
             used: 0.0,
+            spacing: 0.0,
             width: (width > 0.0).then_some(width),
         }
     }
 
-    fn place(&mut self, width: f32, out: &mut String) {
+    fn place(&mut self, width: f32, spacing: f32, out: &mut String) {
         if let Some(limit) = self.width
-            && self.used + width > limit + 0.01
+            && self.used + self.spacing + width > limit + 0.01
             && self.used > 0.0
         {
             out.push_str("<br>");
             self.used = 0.0;
+        } else if self.used > 0.0 {
+            self.used += self.spacing;
         }
+        self.used += width;
+        self.spacing = spacing;
+    }
+
+    /// 文字ではない幅（インラインの枠）。
+    fn advance(&mut self, width: f32) {
         self.used += width;
     }
 
     fn newline(&mut self) {
         self.used = 0.0;
+        self.spacing = 0.0;
     }
 }
 
@@ -451,7 +500,6 @@ fn cell_width(style: &Style, letter: char) -> f32 {
         style.font_size / 2.0
     }
     .max(0.0)
-        + style.letter_spacing
 }
 
 fn inline(
@@ -498,8 +546,33 @@ fn inline(
                             colour_css(clut.colour(inner_style.background))
                         ));
                     }
+                    // span・a の枠も運用される（STD-B24 第二分冊 付属2 A2-4.4.1 表 4-6）。
+                    let border = if inner_style.border_style != BorderStyle::None
+                        && inner_style.border_width > 0.0
+                    {
+                        inner_style.border_width
+                    } else {
+                        0.0
+                    };
+                    if border > 0.0 {
+                        css.push_str(&format!(
+                            "border:{border}px {};",
+                            inner_style.border_style.keyword()
+                        ));
+                        for (side, index) in ["top", "right", "bottom", "left"]
+                            .iter()
+                            .zip(inner_style.border_colour)
+                        {
+                            css.push_str(&format!(
+                                "border-{side}-color:{};",
+                                colour_css(clut.colour(index))
+                            ));
+                        }
+                    }
                     out.push_str(&format!("<span style=\"{css}\">"));
+                    flow.advance(border);
                     inline(scene, *child, white_space, flow, out, html);
+                    flow.advance(border);
                     out.push_str("</span>");
                 }
                 _ => {}
@@ -523,6 +596,15 @@ fn text_with_drcs(
         (Family::RoundGothic, false) => 1,
     };
     let colour = scene.clut.colour(style.colour);
+    // 四階調の外字の中間の二色（STD-B24 第二分冊 付属2 A2-4.4.11）。8 は背景を見せる。
+    let gray = |index: u32| {
+        if index == 8 {
+            [0, 0, 0, 0]
+        } else {
+            scene.clut.colour(index)
+        }
+    };
+    let colours = [colour, gray(style.grayscale.0), gray(style.grayscale.1)];
     let mut plain = String::new();
     for letter in text.chars() {
         if letter == '\n' {
@@ -531,7 +613,7 @@ fn text_with_drcs(
             continue;
         }
         let mut ahead = String::new();
-        flow.place(cell_width(style, letter), &mut ahead);
+        flow.place(cell_width(style, letter), style.letter_spacing, &mut ahead);
         if !ahead.is_empty() {
             out.push_str(&grid_text(&plain));
             plain.clear();
@@ -548,21 +630,18 @@ fn text_with_drcs(
         };
         out.push_str(&grid_text(&plain));
         plain.clear();
+        let hex: String = colours
+            .iter()
+            .flatten()
+            .map(|v| format!("{v:02x}"))
+            .collect();
         let name = format!(
-            "drcs:{:02x}{:02x}:{}x{}:{}:{:02x}{:02x}{:02x}{:02x}",
-            glyph.row,
-            glyph.cell,
-            glyph.width,
-            glyph.height,
-            glyph.font,
-            colour[0],
-            colour[1],
-            colour[2],
-            colour[3]
+            "drcs:{:02x}{:02x}:{}x{}:{}:{hex}",
+            glyph.row, glyph.cell, glyph.width, glyph.height, glyph.font,
         );
         html.made
             .entry(name.clone())
-            .or_insert_with(|| crate::media::drcs::png(glyph, colour));
+            .or_insert_with(|| crate::media::drcs::png(glyph, colours));
         html.images.push(name.clone());
         // 外字の画像はぼかさない（縁が透けて、外字で並べる二次元コードに筋が出る）。
         out.push_str(&format!(
@@ -580,17 +659,24 @@ pub fn text_width(document: &Document, styles: &[Style], id: NodeId) -> f32 {
         return 0.0;
     };
     let text = display_text(&document.text_of(id), true, true);
-    text.chars()
-        .filter(|c| *c != '\n')
-        .map(|c| {
-            let cell = if crate::media::text::is_wide(c) {
-                style.font_size
-            } else {
-                style.font_size / 2.0
-            };
-            cell + style.letter_spacing
-        })
-        .sum()
+    let letters = text.chars().count() as f32;
+    let cells: f32 = text.chars().map(|c| cell_width(style, c)).sum();
+    cells + style.letter_spacing * (letters - 1.0).max(0.0)
+}
+
+/// CSS の letter-spacing は行の最後の文字の後にも付く。中央・右揃えでは、字間一つ分だけ広い箱に
+/// 入れて最後の字間を箱の外へ出す（STD-B24 第二分冊 付属1 A1-6.3.2）。
+fn spacing_box(style: &Style) -> (String, &'static str) {
+    if style.letter_spacing == 0.0 || style.text_align == Align::Left {
+        return (String::new(), "");
+    }
+    (
+        format!(
+            "<span style=\"display:block;white-space:pre;width:{}px\">",
+            (style.width + style.letter_spacing).max(0.0)
+        ),
+        "</span>",
+    )
 }
 
 fn text_css(style: &Style, clut: &Clut) -> String {
@@ -625,26 +711,17 @@ fn colour_css(c: Colour) -> String {
     )
 }
 
-/// テキストノードを受像機が表示するとおりに。空白の並びは一つに、`p` の先頭と末尾の空白は落とし、
-/// 全角文字に挟まれた空白は消す。改行は改行のまま。
+/// テキストノードの表示。改行も含めて制御符号と空白の並びは一つの空白に、
+/// `p` の先頭と末尾の空白は落とし、全角文字に挟まれた空白は消す（STD-B24 第二分冊 付属2 A2-5.3.2）。
+/// 文書の文字は読むときに同じ規則で詰めてある（[`crate::document::dom::parse`]）。ここはスクリプトが入れた文字のため。
 pub fn display_text(text: &str, first: bool, last: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
     let mut previous_wide = false;
     for letter in text.chars() {
-        match letter {
-            '\n' => {
-                pending_space = false;
-                out.push('\n');
-                previous_wide = false;
-                continue;
-            }
-            '\r' => continue,
-            ' ' | '\t' => {
-                pending_space = true;
-                continue;
-            }
-            _ => {}
+        if letter <= ' ' {
+            pending_space = true;
+            continue;
         }
         if pending_space {
             let at_start = out.is_empty();
@@ -813,6 +890,14 @@ mod tests {
         assert!(html.markup.contains("width:20px;height:20px"));
         assert_eq!(html.made.len(), 1);
         assert_eq!(html.images.len(), 1);
+        // 中間の二色は grayscale-color-index の初期値 30・15。
+        assert!(
+            html.made
+                .keys()
+                .any(|name| name.ends_with(":000000ff555555ffaaaaaaff")),
+            "{:?}",
+            html.made.keys()
+        );
     }
 
     #[test]
@@ -945,11 +1030,109 @@ mod tests {
         assert_eq!(display_text("a  b\t c", true, true), "a b c");
         assert_eq!(
             display_text("天気\r\nニュース\r\n", true, true),
-            "天気\nニュース\n"
+            "天気ニュース"
         );
+        assert_eq!(display_text("abc\n  def", true, true), "abc def");
         assert_eq!(display_text("あ a あ", true, true), "あ a あ");
         assert_eq!(display_text(" x ", false, false), " x ");
         assert_eq!(display_text("　", true, true), "　");
+    }
+
+    #[test]
+    fn the_body_is_painted_with_colour_zero_by_default() {
+        let out = html(r#"<bml><body><p style="width:10px;height:10px">a</p></body></bml>"#);
+        assert!(
+            out.markup
+                .contains("<body style=\"width:960px;height:540px;background-color:rgba(0,0,0,1);"),
+            "{}",
+            out.markup
+        );
+        assert!(
+            !out.markup
+                .contains("width:10px;height:10px;visibility:visible;background-color")
+        );
+    }
+
+    #[test]
+    fn z_index_is_never_given() {
+        let out = html(
+            r#"<bml><body><div style="width:100px;height:100px;background-color-index:1;z-index:5"/></body></bml>"#,
+        );
+        assert!(!out.markup.contains("z-index"), "{}", out.markup);
+    }
+
+    #[test]
+    fn dotted_and_dashed_borders_are_one_and_three_widths_long() {
+        let out = html(
+            r#"<bml><body><p style="left:4px;top:6px;width:100px;height:30px;border-width:2px;border-style:dashed;border-color-index:7">x</p><div style="width:10px;height:10px;border-width:1px;border-style:dotted;border-color-index:1"/></body></bml>"#,
+        );
+        assert!(
+            out.markup.contains("border:2px solid transparent;"),
+            "{}",
+            out.markup
+        );
+        assert!(
+            out.markup.contains(
+                "<div style=\"left:4px;top:6px;width:104px;height:34px;visibility:visible;\"><div style=\"left:0px;top:0px;width:104px;height:2px;background-image:repeating-linear-gradient(to right,rgba(255,255,255,1) 0px,rgba(255,255,255,1) 6px,transparent 6px,transparent 12px);\"></div>"
+            ),
+            "{}",
+            out.markup
+        );
+        assert!(
+            out.markup.contains(
+                "repeating-linear-gradient(to bottom,rgba(255,0,0,1) 0px,rgba(255,0,0,1) 1px,transparent 1px,transparent 2px)"
+            ),
+            "{}",
+            out.markup
+        );
+    }
+
+    #[test]
+    fn a_span_draws_its_border() {
+        let out = html(
+            r#"<bml><body><p style="width:200px;height:40px">ab<span style="border-width:2px;border-style:solid;border-color-index:1">cd</span></p></body></bml>"#,
+        );
+        assert!(
+            out.markup.contains(
+                "border:2px solid;border-top-color:rgba(255,0,0,1);border-right-color:rgba(255,0,0,1);"
+            ),
+            "{}",
+            out.markup
+        );
+    }
+
+    #[test]
+    fn letter_spacing_after_the_last_letter_does_not_wrap_the_line() {
+        let fits = html(
+            r#"<bml><body><p style="width:52px;height:60px;font-size:24px;letter-spacing:4px">あい</p></body></bml>"#,
+        );
+        assert!(fits.markup.contains(">あい</p>"), "{}", fits.markup);
+        let wraps = html(
+            r#"<bml><body><p style="width:52px;height:60px;font-size:24px;letter-spacing:4px">あいう</p></body></bml>"#,
+        );
+        assert!(wraps.markup.contains(">あい<br>う</p>"), "{}", wraps.markup);
+        let centred = html(
+            r#"<bml><body><p style="width:52px;height:60px;font-size:24px;letter-spacing:4px;text-align:center">あ</p></body></bml>"#,
+        );
+        assert!(
+            centred
+                .markup
+                .contains("<span style=\"display:block;white-space:pre;width:56px\">あ</span></p>"),
+            "{}",
+            centred.markup
+        );
+    }
+
+    #[test]
+    fn a_span_keeps_the_letter_spacing_of_its_paragraph() {
+        let out = html(
+            r#"<bml><body><p style="letter-spacing:4px;width:300px;height:30px">ab<span style="letter-spacing:20px">cd</span></p></body></bml>"#,
+        );
+        assert!(
+            !out.markup.contains("letter-spacing:20px"),
+            "{}",
+            out.markup
+        );
     }
 
     #[test]

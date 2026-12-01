@@ -239,28 +239,34 @@ fn style_property_get(this: &JsValue, name: &JsString, context: &mut Context) ->
         2 => Some(&page.active_overrides),
         _ => None,
     };
-    if let Some(declared) = own
-        .and_then(|map| map.get(&id))
-        .and_then(|list| list.iter().rev().find(|d| d.name == name))
-    {
-        return Ok(js(&declared.value.to_css()));
-    }
-    if let Some(declared) = page
-        .overrides
-        .get(&id)
-        .and_then(|list| list.iter().rev().find(|d| d.name == name))
-    {
-        return Ok(js(&declared.value.to_css()));
-    }
-    if let Some(inline) = page
+    let fixed = page
         .document
         .element(id)
-        .and_then(|e| e.attribute("style"))
-        .map(css::parse_declarations)
-        .and_then(|list| list.into_iter().rev().find(|d| d.name == name))
-        && inline.value.keyword() != Some("inherit")
-    {
-        return Ok(js(&inline.value.to_css()));
+        .is_some_and(|e| crate::document::style::is_fixed(&e.name, &name));
+    if !fixed {
+        if let Some(declared) = own
+            .and_then(|map| map.get(&id))
+            .and_then(|list| list.iter().rev().find(|d| d.name == name))
+        {
+            return Ok(js(&declared.value.to_css()));
+        }
+        if let Some(declared) = page
+            .overrides
+            .get(&id)
+            .and_then(|list| list.iter().rev().find(|d| d.name == name))
+        {
+            return Ok(js(&declared.value.to_css()));
+        }
+        if let Some(inline) = page
+            .document
+            .element(id)
+            .and_then(|e| e.attribute("style"))
+            .map(css::parse_declarations)
+            .and_then(|list| list.into_iter().rev().find(|d| d.name == name))
+            && inline.value.keyword() != Some("inherit")
+        {
+            return Ok(js(&inline.value.to_css()));
+        }
     }
     if page.dirty {
         page.styles = crate::document::style::compute_with(
@@ -269,7 +275,9 @@ fn style_property_get(this: &JsValue, name: &JsString, context: &mut Context) ->
             &crate::document::style::Scripted {
                 normal: Some(&page.overrides),
                 focus: Some(&page.focus_overrides),
+                active: Some(&page.active_overrides),
                 focused: page.focus,
+                pressed: page.pressed.map(|(id, _)| id),
             },
         );
     }

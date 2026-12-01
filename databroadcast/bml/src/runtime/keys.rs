@@ -8,8 +8,12 @@ use crate::document::style::{Display, Visibility};
 
 use super::*;
 
+/// 決定を押している間とみなす長さ。キーを離したことは届かない。
+pub(crate) const PRESS_MS: f64 = 150.0;
+
 impl Browser {
     pub fn key(&mut self, key: Key) {
+        self.release_press(f64::INFINITY);
         if key == Key::DataButton {
             // d は起動していなければ起動し、起動していれば `DataButtonPressed` を渡すだけ（TR-B14 2.1.10.4）。
             // 文書がまだ届いていなければ覚えて開いたら渡す。
@@ -164,6 +168,7 @@ impl Browser {
             if self.focus(Some(target)) {
                 return true;
             }
+            self.press(target);
             if self.fire_key(target, "onkeyup", key.code())
                 || self.fire_key(target, "onkeydown", Key::Enter.code())
             {
@@ -196,7 +201,7 @@ impl Browser {
                 && element.attribute("readonly").is_none()
                 && element.attribute("disabled").is_none()
             {
-                // `indirect` の受像機の入力画面は無いので、`direct` と同じく数字を入れる。
+                // `indirect` の入力画面は無いので、`direct` と同じく数字を入れる。
                 {
                     let most: usize = element
                         .attribute("maxlength")
@@ -211,6 +216,12 @@ impl Browser {
                 }
             }
         }
+        if key == Key::Enter
+            && let Some(focus) = focus
+        {
+            self.press(focus);
+        }
+        let focus = self.host().page.as_ref().and_then(|page| page.focus);
         if let Some(focus) = focus {
             let handler = self.host().page.as_ref().and_then(|page| {
                 page.document
@@ -328,6 +339,42 @@ impl Browser {
         false
     }
 
+    /// 決定（かアクセスキー）を押した要素を `:active` にする（STD-B24 第二分冊 付属1 A1-4.4.3）。
+    /// active のスタイルで見えなくなればフォーカスを外す。C プロファイルに `:active` は無い。
+    fn press(&mut self, id: NodeId) {
+        if crate::runtime::profile::is_c() {
+            return;
+        }
+        {
+            let host = self.host();
+            let until = host.now_ms + PRESS_MS;
+            let Some(page) = &mut host.page else {
+                return;
+            };
+            page.pressed = Some((id, until));
+            page.dirty = true;
+        }
+        self.restyle();
+        let hidden = self
+            .host()
+            .page
+            .as_ref()
+            .is_some_and(|page| page.focus == Some(id) && !focusable(page, id));
+        if hidden {
+            self.focus(None);
+        }
+    }
+
+    pub(super) fn release_press(&mut self, now_ms: f64) {
+        let host = self.host();
+        if let Some(page) = &mut host.page
+            && page.pressed.is_some_and(|(_, until)| until <= now_ms)
+        {
+            page.pressed = None;
+            page.dirty = true;
+        }
+    }
+
     fn fire_key(&mut self, target: NodeId, attribute: &str, code: u32) -> bool {
         let handler = self.host().page.as_ref().and_then(|page| {
             page.document
@@ -357,6 +404,7 @@ impl Browser {
             }
             let previous = page.focus;
             page.focus = next;
+            page.pressed = None;
             page.dirty = true;
             // `onchange` は値がフォーカスを得たときと違えば、`onblur` より先
             // （TR-B14 第一分冊 表 5-9 注 2）。

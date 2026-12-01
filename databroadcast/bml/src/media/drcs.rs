@@ -105,16 +105,28 @@ pub fn pick(glyphs: &[Glyph], letter: char, size: f32, font: u8) -> Option<&Glyp
         })
 }
 
-pub fn png(glyph: &Glyph, colour: [u8; 4]) -> Vec<u8> {
+/// 外字の画像。`colours` は文字の色と grayscale-color-index の二色。
+/// 四階調は 3 が文字の色、2 が一つ目、1 が二つ目、0 が背景（透明）（STD-B24 第二分冊 付属2 A2-4.4.11）。
+pub fn png(glyph: &Glyph, colours: [[u8; 4]; 3]) -> Vec<u8> {
     let width = usize::from(glyph.width);
     let height = usize::from(glyph.height);
     let top = f32::from(glyph.levels.max(2) - 1);
+    let [colour, first, second] = colours;
     let mut raw = Vec::with_capacity(height * (1 + width * 4));
     for row in glyph.bitmap.chunks(width.max(1)).take(height) {
         raw.push(0); // フィルタ無し
         for &level in row {
-            let alpha = (f32::from(colour[3]) * f32::from(level) / top).round() as u8;
-            raw.extend_from_slice(&[colour[0], colour[1], colour[2], alpha]);
+            let pixel = match (glyph.levels, level) {
+                (4, 3) => colour,
+                (4, 2) => first,
+                (4, 1) => second,
+                (4, _) => [0, 0, 0, 0],
+                _ => {
+                    let alpha = (f32::from(colour[3]) * f32::from(level) / top).round() as u8;
+                    [colour[0], colour[1], colour[2], alpha]
+                }
+            };
+            raw.extend_from_slice(&pixel);
         }
     }
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -169,8 +181,28 @@ mod tests {
         assert!(cell_of('\u{ecbc}').is_none());
         let picked = pick(&glyphs, letter, 20.0, 2).unwrap();
         assert_eq!(picked.font, 1);
-        let png = png(picked, [255, 0, 0, 255]);
+        let png = png(picked, [[255, 0, 0, 255], [85, 85, 85, 255], [0, 0, 0, 0]]);
         assert!(png.starts_with(b"\x89PNG"));
         assert_eq!(&png[png.len() - 4..], &[0xae, 0x42, 0x60, 0x82]);
+    }
+
+    #[test]
+    fn four_level_glyphs_take_the_grayscale_colours() {
+        let glyphs = parse(&[1, 0x77, 0x21, 1, 0x11, 2, 2, 2, 0b0001_1011]);
+        let png = png(
+            &glyphs[0],
+            [[255, 255, 255, 255], [85, 85, 85, 255], [0, 0, 0, 0]],
+        );
+        // 無圧縮の IDAT：フィルタの 0 に続いて一行二画素。
+        let rows: Vec<u8> = [
+            [0u8].as_slice(),
+            &[0, 0, 0, 0],
+            &[0, 0, 0, 0],
+            &[0],
+            &[85, 85, 85, 255],
+            &[255, 255, 255, 255],
+        ]
+        .concat();
+        assert!(png.windows(rows.len()).any(|w| w == rows.as_slice()));
     }
 }
