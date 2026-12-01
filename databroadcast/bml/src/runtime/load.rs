@@ -343,7 +343,7 @@ impl Browser {
                 }
             }
         }
-        self.host().launch.is_some()
+        self.host().leaving_page()
     }
 
     pub(super) fn run_handler(&mut self, handler: &str, event: Event) -> bool {
@@ -361,7 +361,7 @@ impl Browser {
             self.close();
             return true;
         }
-        if self.host().launch.is_some() {
+        if self.host().leaving_page() {
             return true;
         }
         if self.run_queued() {

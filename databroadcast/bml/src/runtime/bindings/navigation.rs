@@ -189,36 +189,6 @@ pub(super) fn locked_module_info(
     Ok(JsArray::from_iter(rows, context).into())
 }
 
-/// `arib://onid.tsid.sid.eid`（STD-B24 第二分冊 (2/2) 付属 2 9.2.6、-1 はいま選んでいるもの）が
-/// いまの番組なら真。ほかのサービスの番組は EIT を持たないので偽。
-pub(super) fn is_being_broadcast(
-    _: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
-    let reference = string(args.first(), context);
-    let broadcast = &host(context).broadcast;
-    let current = [
-        broadcast.network,
-        broadcast.transport,
-        broadcast.service,
-        broadcast.event,
-    ];
-    let Some(rest) = reference.strip_prefix("arib://") else {
-        return Ok(JsValue::from(false));
-    };
-    let parts: Vec<&str> = rest.split('.').collect();
-    if parts.len() != 4 || broadcast.service == 0 || broadcast.event == 0 {
-        return Ok(JsValue::from(false));
-    }
-    let same = parts.iter().zip(current).all(|(part, now)| {
-        *part == "-1"
-            || u16::from_str_radix(part.trim_start_matches("0x").trim_start_matches("0X"), 16)
-                .is_ok_and(|id| id == now)
-    });
-    Ok(JsValue::from(same))
-}
-
 pub(super) fn free_memory(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(10 * 1024 * 1024))
 }

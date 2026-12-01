@@ -182,6 +182,8 @@ pub(crate) struct Host {
     pub tables: Vec<table::Table>,
     pub requests: Vec<Request>,
     pub launch: Option<String>,
+    /// `epgTuneToComponent` で移る、いまのサービスのデータのコンポーネント。
+    pub switch_to: Option<u16>,
     pub fragment: Option<String>,
     /// ロックしたモジュール。`lockModuleOnMemory` は別のコンポーネントの文書へ移ると外れ、`Ex` は残る。
     pub locked: Vec<Lock>,
@@ -291,6 +293,12 @@ pub(crate) fn leaving() -> JsError {
 }
 
 impl Host {
+    /// スクリプトが別の文書（`launchDocument`）か、データのコンポーネント（`epgTuneToComponent`）へ
+    /// 移ろうとしている。
+    pub(crate) fn leaving_page(&self) -> bool {
+        self.launch.is_some() || self.switch_to.is_some()
+    }
+
     pub fn is_locked(&self, component: u16, module: u16) -> bool {
         self.locked
             .iter()
