@@ -220,6 +220,9 @@ impl Browser {
         host.event = None;
         host.pending_focus = None;
         host.quit = false;
+        // 持ち越すと `getNPT` が前の局から進めた値を返し、新しい局で `NPTReferred` が二度と来ない。
+        host.npt = None;
+        host.npt_events.clear();
         // 放送の識別子も忘れる（前の番号のままだと、カルーセルを分け合うサービスで前の行き先へ進む）。
         let shown = host.broadcast.caption_shown;
         host.broadcast = crate::runtime::Broadcast {
