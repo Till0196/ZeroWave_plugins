@@ -113,6 +113,32 @@ fn integer_mod(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
     integer_of(args, context, JsValue::rem)
 }
 
+/// `__bml_assign(o, k, op, r)`: `o[k] op= r()`。`o` と `k` は呼ぶ側で一度だけ評価してあり、
+/// `o[k]` を読んでから右辺を評価する（ECMA-262 第 2 版 11.13.2、`script` の書き換え）。
+fn compound_assign(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let object = args
+        .first()
+        .cloned()
+        .unwrap_or_default()
+        .to_object(context)?;
+    let key = args
+        .get(1)
+        .cloned()
+        .unwrap_or_default()
+        .to_property_key(context)?;
+    let current = object.get(key.clone(), context)?;
+    let callable = |at: usize| {
+        args.get(at)
+            .and_then(JsValue::as_callable)
+            .ok_or_else(|| JsNativeError::typ().with_message("__bml_assign: not a function"))
+    };
+    let (op, rhs) = (callable(2)?, callable(3)?);
+    let right = rhs.call(&JsValue::undefined(), &[], context)?;
+    let value = op.call(&JsValue::undefined(), &[current, right], context)?;
+    object.set(key, value.clone(), false, context)?;
+    Ok(value)
+}
+
 /// 演算の結果を BML の数値に。数値は符号付き 32 ビットの整数で（STD-B24 第二分冊 付属2
 /// A2-5.4.2.2）、2^31 を超えた分は実装に任されるので折り返す。Infinity は無く、0 で割れば NaN
 /// （A2-5.4.3.2）。文字列（`+` の連結）はそのまま。
@@ -219,7 +245,7 @@ fn patch(
 }
 
 pub(crate) fn install(context: &mut Context) {
-    use crate::runtime::script::{ADD, DIV, MOD, MUL, SUB};
+    use crate::runtime::script::{ADD, ASSIGN, DIV, MOD, MUL, SUB};
     for (name, f) in [
         (
             ADD,
@@ -229,6 +255,7 @@ pub(crate) fn install(context: &mut Context) {
         (MUL, integer_mul),
         (DIV, integer_div),
         (MOD, integer_mod),
+        (ASSIGN, compound_assign),
     ] {
         let operation = function(context, f);
         let _ = context.register_global_property(JsString::from(name), operation, Attribute::all());

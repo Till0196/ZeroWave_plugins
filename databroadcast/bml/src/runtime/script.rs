@@ -26,6 +26,7 @@ pub const SUB: &str = "__bml_sub";
 pub const MUL: &str = "__bml_mul";
 pub const DIV: &str = "__bml_div";
 pub const MOD: &str = "__bml_mod";
+pub const ASSIGN: &str = "__bml_assign";
 pub const SETLEN: &str = "__bml_setlen";
 
 /// 書き換えたスクリプト。読めなければ元のまま（実行してその場でエラーにする）。
@@ -206,6 +207,11 @@ impl<'ast> Visitor<'ast> for Finder {
             }
             Expression::Assign(assign) if self.bml && compound(assign.op()).is_some() => {
                 let name = compound(assign.op()).unwrap_or(DIV);
+                if let AssignTarget::Access(PropertyAccess::Simple(access)) = assign.lhs()
+                    && self.assign_once(access, name, assign.rhs())
+                {
+                    return node.visit_with(self);
+                }
                 let lhs = match assign.lhs() {
                     AssignTarget::Identifier(id) => Some(Expression::Identifier(*id)),
                     AssignTarget::Access(access) => {
@@ -305,6 +311,73 @@ fn compound(op: AssignOp) -> Option<&'static str> {
 }
 
 impl Finder {
+    /// `o.p op= r` と `o[k] op= r` を `__bml_assign(o, k, op, () => (r))` に。左辺の `o` と `k` は
+    /// 一度だけ評価し、読んでから右辺を評価する（ECMA-262 第 2 版 11.13.2）。`o.p = op(o.p, r)`
+    /// と写すと、`a[i++] += 1` の `i++` が二度走る。
+    fn assign_once(
+        &mut self,
+        access: &boa_ast::expression::access::SimplePropertyAccess,
+        name: &str,
+        rhs: &Expression,
+    ) -> bool {
+        let (Some(os), Some(oe), Some(rs), Some(re)) = (
+            self.start(access.target()),
+            self.end(access.target()),
+            self.start(rhs),
+            self.end(rhs),
+        ) else {
+            return false;
+        };
+        let middle = match access.field() {
+            PropertyAccessField::Const(field) => {
+                let (Some(fs), Some(fe)) = (
+                    self.offsets.byte(field.span().start()),
+                    self.offsets.byte(field.span().end()),
+                ) else {
+                    return false;
+                };
+                if !(oe <= fs && fs <= fe && fe <= rs) {
+                    return false;
+                }
+                let key: String = self.offsets.source[self.char_index(fs)..self.char_index(fe)]
+                    .iter()
+                    .collect();
+                vec![(oe, rs, format!(", \"{key}\", {name}, () => ("))]
+            }
+            PropertyAccessField::Expr(index) => {
+                let (Some(is), Some(ie)) = (self.start(index), self.end(index)) else {
+                    return false;
+                };
+                if !(oe <= is && is <= ie && ie <= rs) {
+                    return false;
+                }
+                vec![
+                    (oe, is, ", ".to_owned()),
+                    (ie, rs, format!(", {name}, () => (")),
+                ]
+            }
+        };
+        if !(os <= oe && rs <= re) {
+            return false;
+        }
+        let glued = self
+            .offsets
+            .source
+            .get(self.char_index(os).wrapping_sub(1))
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$');
+        let open = if glued {
+            format!(" {ASSIGN}(")
+        } else {
+            format!("{ASSIGN}(")
+        };
+        self.push(os, os, &open, Kind::Open);
+        for (start, end, text) in middle {
+            self.push(start, end, &text, Kind::Replace);
+        }
+        self.push(re, re, "))", Kind::Close);
+        true
+    }
+
     fn char_index(&self, byte: usize) -> usize {
         self.offsets
             .bytes
@@ -442,6 +515,10 @@ mod tests {
         assert_eq!(
             rewrite("i++; j = -k; f(a == b);"),
             "i++; j = -k; f(a == b);"
+        );
+        assert_eq!(
+            rewrite("a[i++] += 1; o.p *= x + 1; m[k][2] -= f();"),
+            "__bml_assign(a, i++, __bml_add, () => (1)); __bml_assign(o, \"p\", __bml_mul, () => (__bml_add(x, 1))); __bml_assign(m[k], 2, __bml_sub, () => (f()));"
         );
     }
 

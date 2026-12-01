@@ -253,6 +253,10 @@ fn numbers_are_signed_32_bit_integers() {
             u[6] = String(-7 % 3);
             var n = 5; n *= 3; n -= 1; n /= 4; n += 1;
             u[7] = String(n);
+            var a = [10, 20, 30]; var i = 0; var calls = 0;
+            function at() { calls += 1; return a; }
+            a[i++] += 5; at()[2] *= 2; at().length -= 0;
+            u[8] = a.join(",") + ";" + i + ";" + calls;
         ]]></script></head><body/></bml>"#,
     )]);
     let ureg = browser.registers().0;
@@ -263,6 +267,8 @@ fn numbers_are_signed_32_bit_integers() {
     assert_eq!(ureg[5], "3");
     assert_eq!(ureg[6], "-1");
     assert_eq!(ureg[7], "4");
+    // 左辺は一度だけ評価する（`i++` も `at()` も一度ずつ）。
+    assert_eq!(ureg[8], "15,20,60;1;2");
 }
 
 #[test]
