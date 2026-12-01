@@ -183,6 +183,7 @@ fn style_object(this: &JsValue, context: &mut Context, mode: u8) -> JsResult<JsV
         return Ok(JsValue::undefined());
     };
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.property(
         js_string!("__n"),
         JsValue::from(id.0 as f64),

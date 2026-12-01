@@ -300,7 +300,7 @@ fn character_codes_are_euc_jp_in_scripts() {
 fn dates_are_japan_standard_time_in_the_bml_form() {
     let mut browser = a_browser_with(&[(
         "startup.bml",
-        r#"<bml><head><script><![CDATA[ function onInit(){ var d = new Date(0); var l = new Date(2026, 8, 12, 0, 30, 0); document.getElementById("p").firstChild.data = d.getHours() + "|" + d.toString() + "|" + (l.getTime() / 1000) + "|" + l.getTimezoneOffset() + "|" + (d instanceof Date); } ]]></script></head><body onload="onInit();"><p id="p" style="left:10px;top:10px;width:900px;height:30px;font-size:16px;">x</p></body></bml>"#,
+        r#"<bml><head><script><![CDATA[ function onInit(){ var d = new Date(0); var l = new Date(2026, 8, 12, 0, 30, 0); document.getElementById("p").firstChild.data = d.getHours() + "|" + d.toString() + "|" + browser.subDate(l, new Date(0), 1) + "|" + l.getTimezoneOffset() + "|" + (d instanceof Date); } ]]></script></head><body onload="onInit();"><p id="p" style="left:10px;top:10px;width:900px;height:30px;font-size:16px;">x</p></body></bml>"#,
     )]);
     let laid = browser.laid();
     let text = laid.items.iter().find_map(|item| match item {

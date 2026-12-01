@@ -137,10 +137,16 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 impl Civil {
+    /// 年は下の四桁で、符号は付けない（STD-B24 第二分冊 付属2 A2-5.4.4.3）。
     pub fn bml(&self) -> String {
         format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-            self.year, self.month, self.day, self.hour, self.minute, self.second
+            (self.year % 10_000).abs(),
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second
         )
     }
 }
@@ -159,6 +165,9 @@ mod tests {
         );
         assert_eq!(civil(0.0, -1).bml(), "1969-12-31T23:59:59");
         assert_eq!(civil(951_782_400_000.0, 0).bml(), "2000-02-29T00:00:00");
+        // 紀元前 1 年（-000001）と 10000 年。
+        assert_eq!(civil(-62_198_755_200_000.0, 0).bml(), "0001-01-01T00:00:00");
+        assert_eq!(civil(253_402_300_800_000.0, 0).bml(), "0000-01-01T00:00:00");
     }
 
     #[test]

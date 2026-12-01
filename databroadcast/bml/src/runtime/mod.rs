@@ -389,3 +389,6 @@ mod css_media_tests;
 
 #[cfg(test)]
 mod browser_api_tests;
+
+#[cfg(test)]
+mod ecmascript_tests;

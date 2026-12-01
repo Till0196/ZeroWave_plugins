@@ -9,6 +9,7 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
     let ureg = register_array(context, true);
     let greg = register_array(context, false);
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.property(js_string!("Ureg"), ureg, Attribute::all());
     object.property(js_string!("Greg"), greg, Attribute::all());
     for (name, f, length) in [
@@ -292,6 +293,7 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
 
 fn register_array(context: &mut Context, user: bool) -> JsValue {
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.property(js_string!("__u"), JsValue::from(user), Attribute::all());
     for index in 0..64u32 {
         let get = FunctionObjectBuilder::new(

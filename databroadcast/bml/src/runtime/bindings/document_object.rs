@@ -7,6 +7,7 @@ use super::*;
 
 pub(super) fn document_object(context: &mut Context) -> JsObject {
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.function(
         NativeFunction::from_fn_ptr(get_element_by_id),
         js_string!("getElementById"),
@@ -102,6 +103,7 @@ fn current_event_get(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     };
     let target_for_object = target.clone();
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     let kind_value = if kind.is_empty() {
         JsValue::undefined()
     } else {

@@ -20,6 +20,7 @@ use crate::runtime::{Broadcast, Event, Host, Request, leaving};
 
 mod binary_table;
 mod browser;
+mod builtins;
 mod document_object;
 mod element;
 mod epg;
@@ -33,6 +34,7 @@ mod time;
 
 use binary_table::*;
 use browser::*;
+use builtins::*;
 use document_object::*;
 use element::*;
 use epg::*;
@@ -94,23 +96,36 @@ fn note(context: &mut Context, what: String) {
 }
 
 fn integer_add(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    integer_of(args, context, JsValue::add)
+    let a = args
+        .first()
+        .cloned()
+        .unwrap_or_default()
+        .to_primitive(context, boa_engine::value::PreferredType::Default)?;
+    let b = args
+        .get(1)
+        .cloned()
+        .unwrap_or_default()
+        .to_primitive(context, boa_engine::value::PreferredType::Default)?;
+    if a.is_string() || b.is_string() {
+        return a.add(&b, context);
+    }
+    integer_of(&[a, b], context, |a, b| a + b)
 }
 
 fn integer_sub(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    integer_of(args, context, JsValue::sub)
+    integer_of(args, context, |a, b| a - b)
 }
 
 fn integer_mul(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    integer_of(args, context, JsValue::mul)
+    integer_of(args, context, |a, b| a * b)
 }
 
 fn integer_div(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    integer_of(args, context, JsValue::div)
+    integer_of(args, context, |a, b| a / b)
 }
 
 fn integer_mod(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    integer_of(args, context, JsValue::rem)
+    integer_of(args, context, |a, b| a % b)
 }
 
 /// `__bml_assign(o, k, op, r)`: `o[k] op= r()`。`o` と `k` は呼ぶ側で一度だけ評価してあり、
@@ -141,19 +156,19 @@ fn compound_assign(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
 
 /// 演算の結果を BML の数値に。数値は符号付き 32 ビットの整数で（STD-B24 第二分冊 付属2
 /// A2-5.4.2.2）、2^31 を超えた分は実装に任されるので折り返す。Infinity は無く、0 で割れば NaN
-/// （A2-5.4.3.2）。文字列（`+` の連結）はそのまま。
+/// （A2-5.4.3.2）。文字列は先に BML の決まりで数にする（"2.5" は 2）。
 fn integer_of(
     args: &[JsValue],
     context: &mut Context,
-    op: fn(&JsValue, &JsValue, &mut Context) -> JsResult<JsValue>,
+    op: fn(f64, f64) -> f64,
 ) -> JsResult<JsValue> {
-    let a = args.first().cloned().unwrap_or_default();
-    let b = args.get(1).cloned().unwrap_or_default();
-    let value = op(&a, &b, context)?;
-    Ok(match value.as_number() {
-        Some(n) if n.is_finite() => JsValue::from(int32(n)),
-        Some(_) => JsValue::nan(),
-        None => value,
+    let a = number_of(&args.first().cloned().unwrap_or_default(), context)?;
+    let b = number_of(&args.get(1).cloned().unwrap_or_default(), context)?;
+    let n = op(a, b);
+    Ok(if n.is_finite() {
+        JsValue::from(int32(n))
+    } else {
+        JsValue::nan()
     })
 }
 
@@ -301,6 +316,7 @@ pub(crate) fn install(context: &mut Context) {
     context
         .register_global_property(js_string!("CSVTable"), csv, Attribute::all())
         .expect("a fresh global");
+    install_builtins(context);
 }
 
 pub(crate) fn reset_globals(context: &mut Context) {

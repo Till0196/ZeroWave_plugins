@@ -149,12 +149,7 @@ pub(super) fn set_date_mode(
 }
 
 fn date_ms(value: Option<&JsValue>, context: &mut Context) -> Option<i64> {
-    let object = value?.as_object()?;
-    let get_time = object.get(js_string!("getTime"), context).ok()?;
-    let function = get_time.as_object()?;
-    let millis = function.call(&object.into(), &[], context).ok()?;
-    millis
-        .as_number()
+    date_millis(value?, context)
         .filter(|ms| ms.is_finite())
         .map(|ms| ms as i64)
 }
