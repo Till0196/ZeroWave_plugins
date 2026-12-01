@@ -204,6 +204,7 @@ impl Browser {
         host.started = false;
         host.launch = None;
         host.waiting = None;
+        host.waiting_module = None;
     }
 
     pub fn retune(&mut self) {

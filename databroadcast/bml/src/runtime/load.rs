@@ -21,11 +21,17 @@ impl Browser {
             match self.load(&name) {
                 Ok(()) => {}
                 Err(Missing::NotYet(path)) => {
-                    // 届くまで待つ。
+                    // 届くまで待つ。足りないのは文書と別のモジュールの `<script src>` や `<link>` のこともある。
+                    // 通信のものは届くのを待てない。
                     self.host()
                         .requests
                         .push(Request::Log(format!("待つ {path}")));
-                    self.host().waiting = Some(name);
+                    let module = Resources::locate("", &path)
+                        .filter(|located| located.component != crate::resource::WEB)
+                        .map(|located| (located.component, located.module));
+                    let host = self.host();
+                    host.waiting = Some(name);
+                    host.waiting_module = module;
                     return;
                 }
                 Err(Missing::Unreadable(message)) => {
