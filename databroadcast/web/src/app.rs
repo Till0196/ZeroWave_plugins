@@ -45,6 +45,7 @@ pub struct App {
     fonts: parley::FontContext,
     keyed: bool,
     began_ms: f64,
+    url: Url,
 }
 
 impl std::fmt::Debug for App {
@@ -232,6 +233,7 @@ impl App {
         self.document = document;
         self.keyed = false;
         self.loaded_images.clear();
+        self.url = url;
         true
     }
 
@@ -293,6 +295,7 @@ impl App {
             began_ms: zwsdk::plug::host::monotonic_ms(),
             keyed: false,
             loaded_images: std::collections::BTreeMap::new(),
+            url,
         })
     }
 
@@ -475,12 +478,13 @@ impl App {
                 }
                 if !called
                     && attribute.is_none()
-                    && let Some(url) = self.link_of(focussed)
+                    && let Some(href) = self.link_of(focussed)
+                    && let Ok(url) = self.url.join(&href)
                 {
                     self.bridge
                         .borrow_mut()
                         .requests
-                        .push(crate::api::Request::Navigate(url));
+                        .push(crate::api::Request::Navigate(url.to_string()));
                 }
             }
         }
@@ -680,6 +684,48 @@ c.fillText("あ", 55, 90);
             .filter(|&(x, y)| pixel(&buffer, width, x, y)[..3].iter().all(|&c| c < 64))
             .count();
         assert!(dark > 10, "fillText の文字が無い（{height}）");
+    }
+
+    #[test]
+    fn the_decision_key_follows_a_link_from_where_the_document_is() {
+        let dir = std::env::temp_dir().join(format!("zw-web-link-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).expect("temp");
+        std::fs::write(
+            dir.join("a/index.html"),
+            r#"<html><body><a id="l" href="next.html">次へ</a></body></html>"#,
+        )
+        .expect("write");
+        std::fs::write(dir.join("a/next.html"), "<html><body>next</body></html>").expect("write");
+        let store = crate::store::Store::from_directory(&dir).expect("読める");
+        let _ = std::fs::remove_dir_all(&dir);
+        let faces = crate::fonts::Faces::find();
+        let mut app = App::open(
+            Shared::new(store),
+            "a/index.html",
+            Host::default(),
+            (960, 540),
+            1.0,
+            &faces,
+        )
+        .expect("開ける");
+        let link = app
+            .document
+            .inner()
+            .query_selector("#l")
+            .ok()
+            .flatten()
+            .expect("リンク");
+        app.document.inner_mut().set_focus_to(link);
+        app.key(13);
+        let went: Vec<String> = app
+            .take_requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Navigate(url) => Some(url),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(went, ["arib-dc://localhost/a/next.html"]);
     }
 
     #[test]

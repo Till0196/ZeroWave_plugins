@@ -157,6 +157,36 @@ fn a_table_in_a_module_still_on_its_way_reopens_the_document_when_it_comes() {
 }
 
 #[test]
+fn a_script_in_a_module_still_on_its_way_opens_the_document_when_it_comes() {
+    let mut browser = a_tuned_browser();
+    browser.set_wanted(true);
+    browser.set_entry(0x40, 0);
+    browser.listed(0x40, vec![(0, 1), (2, 1)]);
+    browser.arrived(
+        0x40,
+        0,
+        1,
+        vec![File {
+            location: "startup.bml".into(),
+            content_type: "text/x-arib-bml".into(),
+            body: br#"<bml><head><script src="/40/0002/s.ecm"></script></head><body><p>x</p></body></bml>"#.to_vec(),
+        }],
+    );
+    assert_eq!(browser.host().ureg[1], "", "スクリプトが届く前に走った");
+    browser.arrived(
+        0x40,
+        2,
+        1,
+        vec![File {
+            location: "s.ecm".into(),
+            content_type: "text/x-arib-ecmascript".into(),
+            body: br#"browser.Ureg[1] = "ran";"#.to_vec(),
+        }],
+    );
+    assert_eq!(browser.host().ureg[1], "ran");
+}
+
+#[test]
 fn the_data_button_opens_the_entry_document_and_never_closes_it() {
     let mut browser = a_tuned_browser();
     browser.set_entry(0x40, 0);
