@@ -3,7 +3,10 @@
 
 //! BML の ECMAScript を実行する前の書き換え。構文木で見つけて元の文に手を入れる
 //! （boa の出力は文字列をエスケープしない）。
-//! 割り算・`BinaryTable`・`a.length = n`・宣言し忘れた名前を、受信機と同じに動くよう書き換える。
+//! 四則と剰余・`BinaryTable`・`a.length = n`・宣言し忘れた名前を、受信機と同じに動くよう書き換える。
+//!
+//! BML の数値は符号付き 32 ビットの整数（STD-B24 第二分冊 付属2 A2-5.4.2.2）なので、四則と剰余
+//! （複合代入も）を、結果を整数にする関数（[`ADD`] など、`bindings` が入れる）の呼び出しにする。
 
 use std::ops::ControlFlow;
 
@@ -18,7 +21,11 @@ use boa_ast::{Position, Spanned};
 use boa_interner::{Interner, Sym};
 use boa_parser::{Parser, Source};
 
+pub const ADD: &str = "__bml_add";
+pub const SUB: &str = "__bml_sub";
+pub const MUL: &str = "__bml_mul";
 pub const DIV: &str = "__bml_div";
+pub const MOD: &str = "__bml_mod";
 pub const SETLEN: &str = "__bml_setlen";
 
 /// 書き換えたスクリプト。読めなければ元のまま（実行してその場でエラーにする）。
@@ -170,9 +177,8 @@ impl<'ast> Visitor<'ast> for Finder {
 
     fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<()> {
         match node {
-            Expression::Binary(binary)
-                if self.bml && binary.op() == BinaryOp::Arithmetic(ArithmeticOp::Div) =>
-            {
+            Expression::Binary(binary) if self.bml && arithmetic(binary.op()).is_some() => {
+                let name = arithmetic(binary.op()).unwrap_or(DIV);
                 if let (Some(ls), Some(le), Some(rs), Some(re)) = (
                     self.start(binary.lhs()),
                     self.end(binary.lhs()),
@@ -189,16 +195,17 @@ impl<'ast> Visitor<'ast> for Finder {
                         .get(self.char_index(ls).wrapping_sub(1))
                         .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$');
                     let open = if glued {
-                        format!(" {DIV}(")
+                        format!(" {name}(")
                     } else {
-                        format!("{DIV}(")
+                        format!("{name}(")
                     };
                     self.push(ls, ls, &open, Kind::Open);
                     self.push(le, rs, ", ", Kind::Replace);
                     self.push(re, re, ")", Kind::Close);
                 }
             }
-            Expression::Assign(assign) if self.bml && assign.op() == AssignOp::Div => {
+            Expression::Assign(assign) if self.bml && compound(assign.op()).is_some() => {
+                let name = compound(assign.op()).unwrap_or(DIV);
                 let lhs = match assign.lhs() {
                     AssignTarget::Identifier(id) => Some(Expression::Identifier(*id)),
                     AssignTarget::Access(access) => {
@@ -221,7 +228,7 @@ impl<'ast> Visitor<'ast> for Finder {
                         [self.char_index(ls)..self.char_index(le)]
                         .iter()
                         .collect();
-                    self.push(le, rs, &format!(" = {DIV}({text}, "), Kind::Replace);
+                    self.push(le, rs, &format!(" = {name}({text}, "), Kind::Replace);
                     self.push(re, re, ")", Kind::Close);
                 }
             }
@@ -272,6 +279,28 @@ impl<'ast> Visitor<'ast> for Finder {
             _ => {}
         }
         node.visit_with(self)
+    }
+}
+
+fn arithmetic(op: BinaryOp) -> Option<&'static str> {
+    match op {
+        BinaryOp::Arithmetic(ArithmeticOp::Add) => Some(ADD),
+        BinaryOp::Arithmetic(ArithmeticOp::Sub) => Some(SUB),
+        BinaryOp::Arithmetic(ArithmeticOp::Mul) => Some(MUL),
+        BinaryOp::Arithmetic(ArithmeticOp::Div) => Some(DIV),
+        BinaryOp::Arithmetic(ArithmeticOp::Mod) => Some(MOD),
+        _ => None,
+    }
+}
+
+fn compound(op: AssignOp) -> Option<&'static str> {
+    match op {
+        AssignOp::Add => Some(ADD),
+        AssignOp::Sub => Some(SUB),
+        AssignOp::Mul => Some(MUL),
+        AssignOp::Div => Some(DIV),
+        AssignOp::Mod => Some(MOD),
+        _ => None,
     }
 }
 
@@ -383,7 +412,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "__bml_setlen(wBa, __bml_setlen(wBm, __bml_setlen(wBs, 0))); __bml_setlen(x[i], n + 1); if (a.length == 0) b = a.length;"
+            "__bml_setlen(wBa, __bml_setlen(wBm, __bml_setlen(wBs, 0))); __bml_setlen(x[i], __bml_add(n, 1)); if (a.length == 0) b = a.length;"
         );
     }
 
@@ -405,6 +434,18 @@ mod tests {
     }
 
     #[test]
+    fn the_four_operations_and_the_remainder_become_integer_calls() {
+        assert_eq!(
+            rewrite("x = a + b - c * d % e; s += \"x\"; n -= 1; n *= 2; n %= 3;"),
+            "x = __bml_sub(__bml_add(a, b), __bml_mod(__bml_mul(c, d), e)); s = __bml_add(s, \"x\"); n = __bml_sub(n, 1); n = __bml_mul(n, 2); n = __bml_mod(n, 3);"
+        );
+        assert_eq!(
+            rewrite("i++; j = -k; f(a == b);"),
+            "i++; j = -k; f(a == b);"
+        );
+    }
+
+    #[test]
     fn nested_divisions_are_wrapped_from_the_outside() {
         assert_eq!(
             rewrite("y = a / b / c;"),
@@ -416,7 +457,7 @@ mod tests {
         );
         assert_eq!(
             rewrite("y = (a + b) / (c / d);"),
-            "y = __bml_div((a + b), (__bml_div(c, d)));"
+            "y = __bml_div((__bml_add(a, b)), (__bml_div(c, d)));"
         );
     }
 

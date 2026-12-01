@@ -240,6 +240,32 @@ fn a_missing_binary_table_is_null_and_the_script_goes_on() {
 }
 
 #[test]
+fn numbers_are_signed_32_bit_integers() {
+    let mut browser = a_browser_with(&[(
+        "startup.bml",
+        r#"<bml><head><script><![CDATA[
+            var u = browser.Ureg;
+            u[1] = String("7.9" - 0);
+            u[2] = String(2147483647 + 1);
+            u[3] = String(1 / 0);
+            u[4] = "a" + 1;
+            u[5] = String(7 / 2);
+            u[6] = String(-7 % 3);
+            var n = 5; n *= 3; n -= 1; n /= 4; n += 1;
+            u[7] = String(n);
+        ]]></script></head><body/></bml>"#,
+    )]);
+    let ureg = browser.registers().0;
+    assert_eq!(ureg[1], "7");
+    assert_eq!(ureg[2], "-2147483648");
+    assert_eq!(ureg[3], "NaN");
+    assert_eq!(ureg[4], "a1");
+    assert_eq!(ureg[5], "3");
+    assert_eq!(ureg[6], "-1");
+    assert_eq!(ureg[7], "4");
+}
+
+#[test]
 fn character_codes_are_euc_jp_in_scripts() {
     let mut browser = a_tuned_browser();
     browser.set_wanted(true);

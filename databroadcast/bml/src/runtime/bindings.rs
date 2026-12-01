@@ -93,13 +93,52 @@ fn note(context: &mut Context, what: String) {
     host(context).requests.push(Request::Log(what));
 }
 
+fn integer_add(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, JsValue::add)
+}
+
+fn integer_sub(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, JsValue::sub)
+}
+
+fn integer_mul(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, JsValue::mul)
+}
+
 fn integer_div(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let a = number(args.first(), context);
-    let b = number(args.get(1), context);
-    if b == 0.0 || a.is_nan() || b.is_nan() {
-        return Ok(JsValue::nan());
+    integer_of(args, context, JsValue::div)
+}
+
+fn integer_mod(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, JsValue::rem)
+}
+
+/// 演算の結果を BML の数値に。数値は符号付き 32 ビットの整数で（STD-B24 第二分冊 付属2
+/// A2-5.4.2.2）、2^31 を超えた分は実装に任されるので折り返す。Infinity は無く、0 で割れば NaN
+/// （A2-5.4.3.2）。文字列（`+` の連結）はそのまま。
+fn integer_of(
+    args: &[JsValue],
+    context: &mut Context,
+    op: fn(&JsValue, &JsValue, &mut Context) -> JsResult<JsValue>,
+) -> JsResult<JsValue> {
+    let a = args.first().cloned().unwrap_or_default();
+    let b = args.get(1).cloned().unwrap_or_default();
+    let value = op(&a, &b, context)?;
+    Ok(match value.as_number() {
+        Some(n) if n.is_finite() => JsValue::from(int32(n)),
+        Some(_) => JsValue::nan(),
+        None => value,
+    })
+}
+
+/// ECMAScript の ToInt32 と同じ折り返し。
+fn int32(n: f64) -> i32 {
+    let wrapped = n.trunc().rem_euclid(4_294_967_296.0);
+    if wrapped >= 2_147_483_648.0 {
+        (wrapped - 4_294_967_296.0) as i32
+    } else {
+        wrapped as i32
     }
-    Ok(JsValue::from((a / b).trunc()))
 }
 
 /// `__bml_setlen(a, n)`: native の `set` はインラインキャッシュに乗らないので、`length` の
@@ -180,12 +219,20 @@ fn patch(
 }
 
 pub(crate) fn install(context: &mut Context) {
-    let div = function(context, integer_div);
-    let _ = context.register_global_property(
-        js_string!(crate::runtime::script::DIV),
-        div,
-        Attribute::all(),
-    );
+    use crate::runtime::script::{ADD, DIV, MOD, MUL, SUB};
+    for (name, f) in [
+        (
+            ADD,
+            integer_add as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
+        ),
+        (SUB, integer_sub),
+        (MUL, integer_mul),
+        (DIV, integer_div),
+        (MOD, integer_mod),
+    ] {
+        let operation = function(context, f);
+        let _ = context.register_global_property(JsString::from(name), operation, Attribute::all());
+    }
     let setlen = function(context, set_length);
     let _ = context.register_global_property(
         js_string!(crate::runtime::script::SETLEN),
