@@ -123,7 +123,13 @@ fn an_accesskey_clicks_where_the_enter_keydown_left_the_focus() {
         ),
     );
     browser.key(Key::Red);
-    assert_eq!(log(&mut browser), "ub22,kb18,cc,uc18,");
+    assert_eq!(log(&mut browser), "ub22,kb18,cc,");
+    browser.key_up(Key::Red);
+    assert_eq!(
+        log(&mut browser),
+        "ub22,kb18,cc,uc18,",
+        "離したときに決定の keyup"
+    );
     assert_eq!(focused(&mut browser).as_deref(), Some("c"));
 }
 
@@ -252,4 +258,80 @@ fn npt_referred_fires_once_per_document_for_its_component() {
     // 次の文書は、NPT が分かっていればすぐ受け取る。
     browser.eval("browser.launchDocument('next.bml');");
     assert_eq!(log(&mut browser), "b,a,c,");
+}
+
+/// 矢印キーは押すと keydown、離すと移った先で keyup（付属1 A1-5.4.2.1）。
+#[test]
+fn an_arrow_key_is_let_go_where_the_focus_went() {
+    let down = Key::Down.code();
+    let mut browser = a_page(
+        "",
+        &format!(
+            r#"<body><div id="a" style="nav-index:0;nav-down:1;{BOX}" onkeydown="L('ka'+document.currentEvent.keyCode);" onkeyup="L('ua');"/><div id="b" style="nav-index:1;{BOX}" onkeyup="L('ub'+document.currentEvent.keyCode);"/></body>"#
+        ),
+    );
+    browser.key(Key::Down);
+    assert_eq!(log(&mut browser), format!("ka{down},"));
+    assert_eq!(focused(&mut browser).as_deref(), Some("b"));
+    browser.key_up(Key::Down);
+    assert_eq!(log(&mut browser), format!("ka{down},ub{down},"));
+}
+
+/// 決定の `:active`・click・keyup は、keydown の後にフォーカスのある要素へ（付属1 A1-5.4.2.2）。
+#[test]
+fn the_enter_key_presses_where_its_keydown_left_the_focus() {
+    let enter = Key::Enter.code();
+    let mut browser = a_page(
+        "",
+        &format!(
+            r#"<body><div id="a" style="nav-index:0;{BOX}" onkeydown="document.getElementById('b').focus();" onclick="L('ca');" onkeyup="L('ua');"/><div id="b" style="nav-index:1;{BOX}" onclick="L('cb');" onkeyup="L('ub'+document.currentEvent.keyCode);"/></body>"#
+        ),
+    );
+    browser.key(Key::Enter);
+    assert_eq!(log(&mut browser), "cb,");
+    let pressed = |browser: &mut Browser| {
+        let page = browser.host().page.as_ref().unwrap();
+        page.pressed.and_then(|id| {
+            page.document
+                .element(id)
+                .and_then(|e| e.attribute("id"))
+                .map(str::to_owned)
+        })
+    };
+    assert_eq!(pressed(&mut browser).as_deref(), Some("b"));
+    browser.key_up(Key::Enter);
+    assert_eq!(log(&mut browser), format!("cb,ub{enter},"));
+    assert_eq!(pressed(&mut browser), None);
+}
+
+/// 離したことが届かないまま次のキーが来たら、前のキーの keyup を先に起こす。
+#[test]
+fn a_key_not_let_go_is_let_go_before_the_next_one() {
+    let (down, up) = (Key::Down.code(), Key::Up.code());
+    let mut browser = a_page(
+        "",
+        &format!(
+            r#"<body><div id="a" style="nav-index:0;nav-down:1;{BOX}" onkeydown="L('ka'+document.currentEvent.keyCode);"/><div id="b" style="nav-index:1;{BOX}" onkeydown="L('kb'+document.currentEvent.keyCode);" onkeyup="L('ub'+document.currentEvent.keyCode);"/></body>"#
+        ),
+    );
+    browser.key(Key::Down);
+    browser.key(Key::Up);
+    assert_eq!(log(&mut browser), format!("ka{down},ub{down},kb{up},"));
+}
+
+/// 決定で開こうとした文書がまだ無く、文書が替わらなかったときも、離せば keyup と `:active` は元に戻る。
+#[test]
+fn a_press_that_stays_on_the_page_is_let_go_as_usual() {
+    let (enter, left) = (Key::Enter.code(), Key::Left.code());
+    let mut browser = a_page(
+        "",
+        r#"<body><p style="width:100px;height:20px;"><a id="a" href="next.bml" style="nav-index:0;" onkeyup="L('u'+document.currentEvent.keyCode);">x</a></p></body>"#,
+    );
+    browser.key(Key::Enter);
+    assert!(browser.host().page.as_ref().unwrap().pressed.is_some());
+    browser.key_up(Key::Enter);
+    assert!(browser.host().page.as_ref().unwrap().pressed.is_none());
+    browser.key(Key::Left);
+    browser.key_up(Key::Left);
+    assert_eq!(log(&mut browser), format!("u{enter},u{left},"));
 }

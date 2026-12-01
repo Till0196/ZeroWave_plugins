@@ -9,14 +9,41 @@ use crate::document::style::{Display, Visibility};
 use super::*;
 
 impl Browser {
-    /// キーを離した。押していた要素の `:active` を解く。
-    pub fn key_up(&mut self, _: Key) {
-        self.release_press();
+    pub fn key_up(&mut self, key: Key) {
+        if self
+            .host()
+            .page
+            .as_ref()
+            .and_then(|page| page.held)
+            .is_some_and(|held| held.key == key)
+        {
+            self.let_go();
+        } else {
+            self.release_press();
+        }
         self.finish();
     }
 
+    /// 押していたキーの keyup を起こし、`:active` を解く。
+    fn let_go(&mut self) {
+        let Some((held, focus)) = self
+            .host()
+            .page
+            .as_mut()
+            .and_then(|page| Some((page.held.take()?, page.focus)))
+        else {
+            return;
+        };
+        let target = held.target.or(focus);
+        let left = target.is_some_and(|target| self.fire_key(target, "onkeyup", held.code));
+        if !left {
+            self.release_press();
+        }
+    }
+
     pub fn key(&mut self, key: Key) {
-        // 離したことが届かないまま次のキーが来ても、前の `:active` は残さない。
+        // 離したことが届かないまま次のキーが来たら、前のキーはここで離したことにする。
+        self.let_go();
         self.release_press();
         if key == Key::DataButton {
             // d は起動していなければ起動し、起動していれば `DataButtonPressed` を渡すだけ（TR-B14 2.1.10.4）。
@@ -48,32 +75,16 @@ impl Browser {
             self.finish();
             return;
         }
-        if !self.key_inner(key) {
-            let handler = self.host().page.as_ref().and_then(|page| {
-                let focus = page.focus?;
-                let used = page
-                    .document
-                    .first_named("body")
-                    .map(|body| page.styles[body.0].used_key_list.clone())
-                    .unwrap_or_default();
-                if used.first().is_some_and(|first| first == "none")
-                    || !used.iter().any(|group| group == key.group())
-                {
-                    return None;
-                }
-                page.document
-                    .element(focus)
-                    .and_then(|e| e.attribute("onkeyup").map(|h| (focus, h.to_owned())))
+        if !self.key_inner(key)
+            && let Some(page) = &mut self.host().page
+            && page.held.is_none()
+            && takes(page, key)
+        {
+            page.held = Some(Held {
+                key,
+                code: key.code(),
+                target: None,
             });
-            if let Some((focus, handler)) = handler {
-                let event = Event {
-                    kind: "keyup".into(),
-                    target: Some(focus),
-                    key_code: Some(key.code()),
-                    ..Default::default()
-                };
-                self.run_handler(&handler, event);
-            }
         }
         self.finish();
     }
@@ -93,23 +104,15 @@ impl Browser {
             }
             return false;
         }
-        let (used, focus) = {
-            let host = self.host();
-            let Some(page) = &host.page else {
+        let focus = {
+            let Some(page) = &self.host().page else {
                 return false;
             };
-            let body = page.document.first_named("body");
-            let used = body
-                .map(|body| page.styles[body.0].used_key_list.clone())
-                .unwrap_or_default();
-            (used, page.focus)
+            if !takes(page, key) {
+                return false;
+            }
+            page.focus
         };
-        if used.first().is_some_and(|first| first == "none") {
-            return false;
-        }
-        if !used.iter().any(|group| group == key.group()) {
-            return false;
-        }
         if crate::runtime::profile::is_c() {
             // C プロファイルの上下左右は受像機のもの（文書の順にフォーカスを動かす）。色ボタンは C に無い。
             match key {
@@ -148,7 +151,7 @@ impl Browser {
                 .is_some_and(|e| e.name == "input")
         });
         // `accesskey`（STD-B24 第二分冊 (2/2) 付属 1 A1-5.4.2.3）：割り当てた要素があれば決定を押したことにする。
-        // 順は keydown → フォーカスを移す → keyup → keydown（決定）→ click → keyup（決定）。
+        // 順は keydown → フォーカスを移す → keyup → keydown（決定）→ `:active` → click、離すと keyup（決定）。
         // 数字は accesskey にならない。入力欄にフォーカスがあると「戻る」の accesskey は効かない（付属 2 表 5-9、A2-5.1.9）。
         let access = match key {
             Key::Back if !in_input => Some("X"),
@@ -178,21 +181,17 @@ impl Browser {
             if self.focus(Some(target)) {
                 return true;
             }
-            self.press(target);
             if self.fire_key(target, "onkeyup", key.code())
                 || self.fire_key(target, "onkeydown", Key::Enter.code())
             {
                 return true;
             }
-            // click は決定の keydown の後にフォーカスのある要素（B′）へ。
+            // `:active` と click は決定の keydown の後にフォーカスのある要素（B′）へ。
             let Some(target) = self.host().page.as_ref().and_then(|page| page.focus) else {
                 return true;
             };
-            if self.activate(target) {
-                return true;
-            }
-            self.fire_key(target, "onkeyup", Key::Enter.code());
-            return true;
+            self.press(target, key);
+            return self.activate(target);
         }
         if let Some(focus) = focus
             && matches!(key, Key::Digit(_) | Key::Back)
@@ -224,11 +223,6 @@ impl Browser {
                     page.dirty = true;
                 }
             }
-        }
-        if key == Key::Enter
-            && let Some(focus) = focus
-        {
-            self.press(focus);
         }
         let focus = self.host().page.as_ref().and_then(|page| page.focus);
         if let Some(focus) = focus {
@@ -285,11 +279,12 @@ impl Browser {
                 return true;
             }
         }
+        // `:active` と click は keydown の後にフォーカスのある要素（A′）へ（付属1 A1-5.4.2.2）。
         if key == Key::Enter
             && let Some(focus) = self.host().page.as_ref().and_then(|p| p.focus)
-            && self.activate(focus)
         {
-            return true;
+            self.press(focus, key);
+            return self.activate(focus);
         }
         false
     }
@@ -361,17 +356,21 @@ impl Browser {
 
     /// 決定（かアクセスキー）を押した要素を `:active` にする（STD-B24 第二分冊 付属1 A1-4.4.3）。
     /// active のスタイルで見えなくなればフォーカスを外す。C プロファイルに `:active` は無い。
-    fn press(&mut self, id: NodeId) {
+    /// `key` を離すと、この要素へ決定の符号で keyup を起こす。
+    fn press(&mut self, id: NodeId, key: Key) {
+        let Some(page) = &mut self.host().page else {
+            return;
+        };
+        page.held = Some(Held {
+            key,
+            code: Key::Enter.code(),
+            target: Some(id),
+        });
         if crate::runtime::profile::is_c() {
             return;
         }
-        {
-            let Some(page) = &mut self.host().page else {
-                return;
-            };
-            page.pressed = Some(id);
-            page.dirty = true;
-        }
+        page.pressed = Some(id);
+        page.dirty = true;
         self.restyle();
         let hidden = self
             .host()
@@ -613,4 +612,15 @@ pub(crate) fn focusable(page: &Page, id: NodeId) -> bool {
         let style = &page.styles[ancestor.0];
         style.display != Display::None && style.visibility == Visibility::Visible
     })
+}
+
+/// 文書の `used-key-list` がこのキーの組を取るか。
+fn takes(page: &Page, key: Key) -> bool {
+    let used = page
+        .document
+        .first_named("body")
+        .map(|body| page.styles[body.0].used_key_list.as_slice())
+        .unwrap_or_default();
+    used.first().is_none_or(|first| first != "none")
+        && used.iter().any(|group| group == key.group())
 }

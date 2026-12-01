@@ -138,8 +138,10 @@ pub(crate) struct Page {
     pub laid: Laid,
     pub dirty: bool,
     pub focus: Option<NodeId>,
-    /// 決定を押している要素と、離したことにする時刻（`:active`・`activeStyle`）。
+    /// 決定（かアクセスキー）を押している要素（`:active`・`activeStyle`）。
     pub pressed: Option<NodeId>,
+    /// 押しているキー。離すと keyup を起こす。
+    pub held: Option<Held>,
     pub input_value_at_focus: Option<String>,
     /// 文書が参照する画像の画素の大きさ。まだ届いていない画像は入れない（届いたら読む）。
     pub sizes: BTreeMap<String, (u32, u32)>,
@@ -232,6 +234,15 @@ pub struct NptEvent {
     pub event_msg_id: u16,
     pub npt: u64,
     pub private_data: Vec<u8>,
+}
+
+/// 離したときの keyup（STD-B24 第二分冊 付属1 A1-5.4.2）。決定とアクセスキーは `:active` の要素へ
+/// 決定の符号で、ほかは離したときにフォーカスのある要素へそのキーの符号で。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub key: Key,
+    pub code: u32,
+    pub target: Option<NodeId>,
 }
 
 #[derive(Debug, Clone, Default)]

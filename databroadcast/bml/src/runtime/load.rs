@@ -190,6 +190,7 @@ impl Browser {
                 dirty: true,
                 focus: None,
                 pressed: None,
+                held: None,
                 input_value_at_focus: None,
                 sizes: BTreeMap::new(),
             });
