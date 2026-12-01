@@ -7,6 +7,7 @@ use super::*;
 
 pub(super) fn document_object(context: &mut Context) -> JsObject {
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.function(
         NativeFunction::from_fn_ptr(get_element_by_id),
         js_string!("getElementById"),
@@ -70,14 +71,20 @@ fn current_focus_get(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
 
 fn current_focus_set(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let wanted = args.first().and_then(|value| node_of(value, context));
-    host(context).pending_focus = Some(wanted);
+    let host = host(context);
+    match wanted {
+        Some(wanted) => host.focus_from_script(wanted),
+        None => {
+            host.move_focus(None);
+        }
+    }
     Ok(JsValue::undefined())
 }
 
 fn current_event_get(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let Some(event) = host(context).event.clone() else {
-        return Ok(JsValue::null());
-    };
+    // グローバルコードの中でも null でなく、type が undefined、target が null の物
+    // （STD-B24 第二分冊 (2/2) 付属 2 表 4-16 注）。
+    let event = host(context).event.clone().unwrap_or_default();
     let Event {
         kind,
         target,
@@ -96,7 +103,13 @@ fn current_event_get(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     };
     let target_for_object = target.clone();
     let mut object = ObjectInitializer::new(context);
-    object.property(js_string!("type"), js(&kind), Attribute::all());
+    mark_host(&mut object);
+    let kind_value = if kind.is_empty() {
+        JsValue::undefined()
+    } else {
+        js(&kind)
+    };
+    object.property(js_string!("type"), kind_value, Attribute::all());
     object.property(js_string!("target"), target, Attribute::all());
     let number =
         |value: Option<u32>| value.map_or(JsValue::undefined(), |v| JsValue::from(v as f64));

@@ -64,7 +64,8 @@ impl Key {
     fn group(self) -> &'static str {
         match self {
             Self::Digit(_) => "numeric-tuning",
-            Self::DataButton => "data-button",
+            // 色ボタンは data-button（STD-B24 第二分冊 (1/2) 表 5-12）。
+            Self::Blue | Self::Red | Self::Green | Self::Yellow | Self::DataButton => "data-button",
             _ => "basic",
         }
     }
@@ -134,6 +135,8 @@ pub(crate) struct Page {
     pub laid: Laid,
     pub dirty: bool,
     pub focus: Option<NodeId>,
+    /// 決定を押している要素と、離したことにする時刻（`:active`・`activeStyle`）。
+    pub pressed: Option<(NodeId, f64)>,
     pub input_value_at_focus: Option<String>,
     /// 文書が参照する画像の画素の大きさ。まだ届いていない画像は入れない（届いたら読む）。
     pub sizes: BTreeMap<String, (u32, u32)>,
@@ -189,8 +192,12 @@ pub(crate) struct Host {
     pub clock: std::rc::Rc<crate::runtime::clock::BmlClock>,
     pub stream_offset_ms: Option<i64>,
     pub clock_as_now: bool,
-    /// スクリプトが移したフォーカス。`onfocus` が走るので handler の外で効かせる。
-    pub pending_focus: Option<Option<NodeId>>,
+    /// フォーカスの移動で起きた change・blur・focus。フォーカスはすぐ移し、handler はスクリプトを抜けてから順に
+    /// （STD-B24 第二分冊 (2/2) 付属 1 A1-5.4.4）。
+    pub queued: std::collections::VecDeque<(String, Event)>,
+    /// 文書のグローバルコードの間は、最初のフォーカスの onfocus をグローバルコードの後まで待たせる（付属 1 A1-5.1.3）。
+    pub holding: bool,
+    pub draining: bool,
     pub pending_submit: Option<NodeId>,
     pub quit: bool,
     pub pending_subscribe: Vec<NodeId>,
@@ -199,12 +206,18 @@ pub(crate) struct Host {
     pub waiting_module: Option<(u16, u16)>,
     pub seed: u64,
     pub watched: BTreeMap<NodeId, (bool, Option<u8>)>,
+    /// 選局のあと最初の文書を開くときに `Ureg[0]` へ service_id を書く。
+    pub new_group: bool,
     pub data_events: BTreeMap<u16, u8>,
     pub media_ends: Option<(f64, Option<NodeId>)>,
     pub npt: Option<(i64, f64)>,
     /// `beitem` と message_id ごとの最後に発生させたバージョン（TR-B14 3-2-46）。
     pub fired: BTreeMap<(NodeId, u8), u8>,
     pub npt_events: Vec<NptEvent>,
+    pub npt_components: std::collections::BTreeSet<u16>,
+    /// `NPTReferred`・`TimerFired` を発生させた `beitem`。文書・`subscribe`・時刻を変えると消す。
+    pub npt_referred: std::collections::BTreeSet<NodeId>,
+    pub timer_fired: std::collections::BTreeSet<NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,13 +344,21 @@ impl Host {
         before != self.timers.len()
     }
 
+    /// 止まっているものを止める・動いているものを動かすのは失敗。動かしたらそこから間隔をまるごと待つ
+    /// （STD-B24 第二分冊 (2/2) 付属 2 7.6.10）。
     pub(crate) fn pause_timer(&mut self, id: u32, paused: bool) -> bool {
-        if let Some(timer) = self.timers.iter_mut().find(|timer| timer.id == id) {
-            timer.paused = paused;
-            true
-        } else {
-            false
+        let now_ms = self.now_ms;
+        let Some(timer) = self.timers.iter_mut().find(|timer| timer.id == id) else {
+            return false;
+        };
+        if timer.paused == paused {
+            return false;
         }
+        timer.paused = paused;
+        if !paused {
+            timer.next_at = now_ms + timer.interval_ms;
+        }
+        true
     }
 
     pub(crate) fn set_text(&mut self, id: NodeId, text: &str) {
@@ -358,4 +379,16 @@ mod tests;
 mod event_message_tests;
 
 #[cfg(test)]
+mod dom_event_tests;
+
+#[cfg(test)]
 mod cdata_sibling_tests;
+
+#[cfg(test)]
+mod css_media_tests;
+
+#[cfg(test)]
+mod browser_api_tests;
+
+#[cfg(test)]
+mod ecmascript_tests;

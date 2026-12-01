@@ -9,6 +9,7 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
     let ureg = register_array(context, true);
     let greg = register_array(context, false);
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.property(js_string!("Ureg"), ureg, Attribute::all());
     object.property(js_string!("Greg"), greg, Attribute::all());
     for (name, f, length) in [
@@ -29,7 +30,7 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
         ("lockModuleOnMemory", lock_module, 1),
         ("lockModuleOnMemoryEx", lock_module_ex, 1),
         ("unlockModuleOnMemory", unlock_module, 1),
-        ("unlockModuleOnMemoryEx", unlock_module, 1),
+        ("unlockModuleOnMemoryEx", unlock_module_ex, 1),
         ("unlockAllModulesOnMemory", unlock_all_modules, 0),
         ("getLockedModuleInfo", locked_module_info, 0),
         ("isBeingBroadcast", is_being_broadcast, 1),
@@ -51,8 +52,16 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
         ("getTuningLinkageType", tuning_linkage_type, 0),
         ("readPersistentArray", read_persistent, 2),
         ("writePersistentArray", write_persistent, 3),
-        ("readPersistentArrayWithAccessCheck", read_persistent, 2),
-        ("writePersistentArrayWithAccessCheck", write_persistent, 3),
+        (
+            "readPersistentArrayWithAccessCheck",
+            read_persistent_checked,
+            2,
+        ),
+        (
+            "writePersistentArrayWithAccessCheck",
+            write_persistent_checked,
+            3,
+        ),
         ("checkAccessInfoOfPersistentArray", check_access_info, 1),
         ("setCurrentDateMode", set_date_mode, 1),
         ("subDate", sub_date, 3),
@@ -284,6 +293,7 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
 
 fn register_array(context: &mut Context, user: bool) -> JsValue {
     let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     object.property(js_string!("__u"), JsValue::from(user), Attribute::all());
     for index in 0..64u32 {
         let get = FunctionObjectBuilder::new(
@@ -332,9 +342,30 @@ fn register_set(
     let host = host(context);
     let registers = if user { &mut host.ureg } else { &mut host.greg };
     if let Some(slot) = registers.get_mut(index as usize) {
-        *slot = value;
+        *slot = register_cut(value);
     }
     Ok(JsValue::undefined())
+}
+
+/// 256 バイトまで。二バイト文字の前半が 256 バイト目に来るならその文字は入れない
+/// （STD-B24 第二分冊 (2/2) 付属 2 7.6.15、7.6.16）。
+fn register_cut(mut value: String) -> String {
+    const MOST: usize = 256;
+    let mut bytes = 0;
+    for (at, letter) in value.char_indices() {
+        // EUC-JP（C プロファイルは Shift_JIS）で数える。半角カナは EUC-JP だけ二バイト。
+        bytes += if letter.is_ascii() || (crate::runtime::profile::is_c() && !text::is_wide(letter))
+        {
+            1
+        } else {
+            2
+        };
+        if bytes > MOST {
+            value.truncate(at);
+            break;
+        }
+    }
+    value
 }
 
 fn nan_fn(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -367,9 +398,8 @@ fn one_fn(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 
 fn format_number(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = number(args.first(), context);
-    if !value.is_finite() {
-        return Ok(JsValue::null());
-    }
+    // 無効な値は 0 として扱う（STD-B24 第二分冊 (2/2) 付属 2 7.6.14）。
+    let value = if value.is_finite() { value } else { 0.0 };
     let whole = value.trunc() as i64;
     let digits = whole.abs().to_string();
     let mut out = String::new();

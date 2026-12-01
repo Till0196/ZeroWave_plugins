@@ -70,15 +70,18 @@ pub(super) fn set_timeout(
     Ok(JsValue::from(id))
 }
 
+/// 失敗（無い・止まっていない・止まっている）は NaN（STD-B24 第二分冊 (2/2) 付属 2 7.6.10）。
+fn one_or_nan(done: bool) -> JsResult<JsValue> {
+    if done { Ok(JsValue::from(1)) } else { nan() }
+}
+
 pub(super) fn clear_timer(
     _: &JsValue,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let id = number(args.first(), context);
-    Ok(JsValue::from(u8::from(
-        host(context).clear_timer(id as u32),
-    )))
+    one_or_nan(id.is_finite() && host(context).clear_timer(id as u32))
 }
 
 pub(super) fn pause_timer(
@@ -87,9 +90,7 @@ pub(super) fn pause_timer(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let id = number(args.first(), context);
-    Ok(JsValue::from(u8::from(
-        host(context).pause_timer(id as u32, true),
-    )))
+    one_or_nan(id.is_finite() && host(context).pause_timer(id as u32, true))
 }
 
 pub(super) fn resume_timer(
@@ -98,16 +99,21 @@ pub(super) fn resume_timer(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let id = number(args.first(), context);
-    Ok(JsValue::from(u8::from(
-        host(context).pause_timer(id as u32, false),
-    )))
+    one_or_nan(id.is_finite() && host(context).pause_timer(id as u32, false))
 }
 
+/// ここで処理を止めると映像も音も止まる。スクリプトはそのまま続け、
+/// `Date` は待ち終わる時刻から進め、タイマーは待つ分だけ遅らせる（待っていた形に見せる）。
 pub(super) fn sleep(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    // 待たない（待つと映像も音も止まる）。時刻だけ進めて次の tick で追いつかせる。
     let interval = number(args.first(), context);
-    if interval.is_finite() && interval > 0.0 {
-        host(context).now_ms += interval;
+    if !interval.is_finite() || interval < 0.0 {
+        return nan();
+    }
+    let host = host(context);
+    host.clock.hold_for(interval as i64);
+    host.now_ms += interval;
+    for timer in &mut host.timers {
+        timer.next_at += interval;
     }
     Ok(JsValue::from(1))
 }
@@ -142,55 +148,48 @@ pub(super) fn set_date_mode(
     Ok(JsValue::from(1))
 }
 
-fn date_seconds(value: Option<&JsValue>, context: &mut Context) -> Option<f64> {
-    let object = value?.as_object()?;
-    let get_time = object.get(js_string!("getTime"), context).ok()?;
-    let function = get_time.as_object()?;
-    let millis = function.call(&object.into(), &[], context).ok()?;
-    millis.as_number().map(|ms| ms / 1000.0)
+fn date_ms(value: Option<&JsValue>, context: &mut Context) -> Option<i64> {
+    date_millis(value?, context)
+        .filter(|ms| ms.is_finite())
+        .map(|ms| ms as i64)
 }
 
+/// 単位の一つ分のミリ秒。単位の外は零（ミリ秒）として扱う（STD-B24 第二分冊 (2/2) 付属 2 7.6.14）。
+fn unit_ms(unit: f64) -> i64 {
+    match unit as u32 {
+        1 => 1000,
+        2 => 60_000,
+        3 => 3_600_000,
+        4 => 86_400_000,
+        5 => 604_800_000,
+        _ => 1,
+    }
+}
+
+/// 整数のミリ秒で引き、端数は切り捨てる（秒に直してから割ると 1 ミリ秒ずれる）。
 pub(super) fn sub_date(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let (Some(target), Some(base)) = (
-        date_seconds(args.first(), context),
-        date_seconds(args.get(1), context),
+        date_ms(args.first(), context),
+        date_ms(args.get(1), context),
     ) else {
         return nan();
     };
-    let unit = number(args.get(2), context) as u32;
-    let difference = target - base;
-    // 単位の外は零（ミリ秒）として扱う（STD-B24 第二分冊 (2/2) 付属 2 7.6.14）。
-    let scale = match unit {
-        1 => 1.0,
-        2 => 60.0,
-        3 => 3600.0,
-        4 => 86400.0,
-        5 => 604800.0,
-        _ => 0.001,
-    };
-    let result = (difference / scale).trunc();
-    if !(-2_147_483_648.0..=2_147_483_647.0).contains(&result) {
-        return nan();
+    let unit = number(args.get(2), context);
+    let result = (target - base) / unit_ms(unit);
+    match i32::try_from(result) {
+        Ok(result) => Ok(JsValue::from(result)),
+        Err(_) => nan(),
     }
-    Ok(JsValue::from(result))
 }
 
 pub(super) fn add_date(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let Some(base) = date_seconds(args.first(), context) else {
+    let Some(base) = date_ms(args.first(), context) else {
         return nan();
     };
     let amount = number(args.get(1), context);
     if amount.is_nan() {
         return Ok(args.first().cloned().unwrap_or_default());
     }
-    let unit = number(args.get(2), context) as u32;
-    let scale = match unit {
-        1 => 1.0,
-        2 => 60.0,
-        3 => 3600.0,
-        4 => 86400.0,
-        5 => 604800.0,
-        _ => 0.001,
-    };
-    date_of(base + amount * scale, context)
+    let unit = number(args.get(2), context);
+    date_of_ms(base as f64 + amount * unit_ms(unit) as f64, context)
 }

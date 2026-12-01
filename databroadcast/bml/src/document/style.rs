@@ -73,6 +73,28 @@ pub enum BorderStyle {
     #[default]
     None,
     Solid,
+    Dotted,
+    Dashed,
+}
+
+impl BorderStyle {
+    /// 破線の一片（線と隙間それぞれ）の長さを枠の太さの何倍にするか。
+    pub fn dash_ratio(self) -> f32 {
+        match self {
+            BorderStyle::Dotted => 1.0,
+            BorderStyle::Dashed => 3.0,
+            BorderStyle::None | BorderStyle::Solid => 0.0,
+        }
+    }
+
+    pub fn keyword(self) -> &'static str {
+        match self {
+            BorderStyle::None => "none",
+            BorderStyle::Solid => "solid",
+            BorderStyle::Dotted => "dotted",
+            BorderStyle::Dashed => "dashed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,7 +127,6 @@ pub struct Style {
     pub grayscale: (u32, u32),
     pub clut: Option<String>,
     pub background_image: Option<String>,
-    pub z_index: i32,
     pub white_space: WhiteSpace,
     pub marquee: Option<Marquee>,
     pub resolution: Option<(u32, u32)>,
@@ -136,13 +157,12 @@ impl Default for Style {
             line_height: None,
             letter_spacing: 0.0,
             text_align: Align::Left,
-            // 文字の色の既定は黒（color-index を書かない局がある）。テーブルの番号ではなく直の色。
-            colour: crate::media::clut::direct(0, 0, 0),
+            // color-index・grayscale-color-index の初期値（STD-B24 第二分冊 付属2 A2-4.4.11）。
+            colour: 0,
             background: 8,
-            grayscale: (15, 0),
+            grayscale: (30, 15),
             clut: None,
             background_image: None,
-            z_index: 0,
             white_space: WhiteSpace::Normal,
             marquee: None,
             resolution: None,
@@ -172,6 +192,8 @@ impl Style {
         if name == "body" {
             style.visibility = Visibility::Visible;
             style.resolution = Some((960, 540));
+            // body の背景だけは 0（STD-B24 第二分冊 付属2 附属 A）。ほかの要素は 8（透明）。
+            style.background = 0;
             if crate::runtime::profile::is_c() {
                 // C プロファイルのサーフェスは縦長の 240×480、背景は白。
                 style.resolution = Some((240, 480));
@@ -181,6 +203,8 @@ impl Style {
         if parent.is_none() && crate::runtime::profile::is_c() {
             // 文字の大きさの既定は `medium`＝20px（TR-B14 第三分冊 8.1.9.2 表 8-1）。
             style.font_size = 20.0;
+            // C の文書は color-index を書かず、色のテーブルも無い。文字は黒。
+            style.colour = crate::media::clut::direct(0, 0, 0);
         }
         style
     }
@@ -234,6 +258,8 @@ impl Style {
             "border-style" => {
                 self.border_style = match value.keyword() {
                     Some("solid") => BorderStyle::Solid,
+                    Some("dotted") => BorderStyle::Dotted,
+                    Some("dashed") => BorderStyle::Dashed,
                     _ => BorderStyle::None,
                 }
             }
@@ -399,7 +425,6 @@ impl Style {
                     self.border_colour[side] = c;
                 }
             }
-            "z-index" => self.z_index = value.number().map_or(0, |n| n as i32),
             "white-space" => {
                 self.white_space = match value.keyword() {
                     Some("pre") => WhiteSpace::Pre,
@@ -481,10 +506,7 @@ impl Style {
             "padding-bottom" => px(self.padding[2]),
             "padding-left" => px(self.padding[3]),
             "border-width" => px(self.border_width),
-            "border-style" => match self.border_style {
-                BorderStyle::None => "none".into(),
-                BorderStyle::Solid => "solid".into(),
-            },
+            "border-style" => self.border_style.keyword().into(),
             "border-top-color-index" => self.border_colour[0].to_string(),
             "border-right-color-index" => self.border_colour[1].to_string(),
             "border-bottom-color-index" => self.border_colour[2].to_string(),
@@ -510,6 +532,7 @@ impl Style {
             "color-index" => self.colour.to_string(),
             "background-color-index" => self.background.to_string(),
             "grayscale-color-index" => format!("{} {}", self.grayscale.0, self.grayscale.1),
+            "z-index" => "auto".into(),
             "clut" => self
                 .clut
                 .as_ref()
@@ -535,20 +558,33 @@ impl Style {
     }
 }
 
+/// 既定のスタイルシートで `!important` の固定値にした物（STD-B24 第二分冊 付属2 A2-4.4、附属 A）。
+/// スタイルシート・`style` 属性・スクリプトのどれで書いても効かない。z-index は auto（書いた順に重ねる）。
+pub fn is_fixed(element: &str, property: &str) -> bool {
+    match property {
+        "z-index" => true,
+        "letter-spacing" => matches!(element, "span" | "a"),
+        "line-height" => matches!(element, "span" | "a" | "br"),
+        "visibility" => element == "body",
+        _ => false,
+    }
+}
+
 fn index(value: &Value) -> u32 {
     value.number().map_or(0, |n| n.max(0.0) as u32)
 }
 
 pub fn matches(document: &Document, selector: &Selector, id: NodeId) -> bool {
-    matches_focused(document, selector, id, None)
+    matches_focused(document, selector, id, None, None)
 }
 
-/// フォーカスを考慮して適用する。`:active` は押している間の状態を持たないので当たらない。
+/// フォーカスと決定を押している要素を考慮して適用する。押している間は `:focus` に代わって `:active` が当たる。
 pub fn matches_focused(
     document: &Document,
     selector: &Selector,
     id: NodeId,
     focused: Option<NodeId>,
+    active: Option<NodeId>,
 ) -> bool {
     let Some((last, rest)) = selector.chain.split_last() else {
         return false;
@@ -560,8 +596,8 @@ pub fn matches_focused(
         return false;
     }
     match last.pseudo.as_deref() {
-        Some("focus") if focused != Some(id) => return false,
-        Some("active") => return false,
+        Some("focus") if focused != Some(id) || active == Some(id) => return false,
+        Some("active") if active != Some(id) => return false,
         _ => {}
     }
     if rest.iter().any(|simple| simple.pseudo.is_some()) {
@@ -616,7 +652,10 @@ type Applicable<'a> = (bool, (u32, u32, u32), usize, &'a Declaration);
 pub struct Scripted<'a> {
     pub normal: Option<&'a BTreeMap<NodeId, Vec<Declaration>>>,
     pub focus: Option<&'a BTreeMap<NodeId, Vec<Declaration>>>,
+    pub active: Option<&'a BTreeMap<NodeId, Vec<Declaration>>>,
     pub focused: Option<NodeId>,
+    /// 決定（かアクセスキー）を押している要素（STD-B24 第二分冊 付属1 A1-4.4.3 の `:active`）。
+    pub pressed: Option<NodeId>,
 }
 
 pub fn compute(
@@ -636,6 +675,7 @@ pub fn compute(
 
 pub fn compute_with(document: &Document, sheets: &[Rule], scripted: &Scripted<'_>) -> Vec<Style> {
     let focused = scripted.focused;
+    let pressed = scripted.pressed.filter(|id| focused == Some(*id));
     let mut styles: Vec<Style> = vec![Style::default(); document.nodes.len()];
     let mut stack: Vec<NodeId> = document.root.into_iter().collect();
     while let Some(id) = stack.pop() {
@@ -650,7 +690,7 @@ pub fn compute_with(document: &Document, sheets: &[Rule], scripted: &Scripted<'_
         let mut applicable: Vec<Applicable<'_>> = Vec::new();
         for (order, rule) in sheets.iter().enumerate() {
             for selector in &rule.selectors {
-                if matches_focused(document, selector, id, focused) {
+                if matches_focused(document, selector, id, focused, pressed) {
                     let specificity = selector.specificity();
                     for declaration in &rule.declarations {
                         applicable.push((declaration.important, specificity, order, declaration));
@@ -665,34 +705,41 @@ pub fn compute_with(document: &Document, sheets: &[Rule], scripted: &Scripted<'_
             .map(css::parse_declarations)
             .unwrap_or_default();
         let scripted_normal = scripted.normal.and_then(|o| o.get(&id));
-        let scripted_focus = if focused == Some(id) {
+        let scripted_focus = if pressed == Some(id) {
+            scripted.active.and_then(|o| o.get(&id))
+        } else if focused == Some(id) {
             scripted.focus.and_then(|o| o.get(&id))
         } else {
             None
         };
+        let mut apply = |declaration: &Declaration| {
+            if !is_fixed(&element.name, &declaration.name) {
+                style.apply(&declaration.name, &declaration.value, parent.as_ref());
+            }
+        };
         for (important, _, _, declaration) in &applicable {
             if !*important {
-                style.apply(&declaration.name, &declaration.value, parent.as_ref());
+                apply(declaration);
             }
         }
         for declaration in &inline {
             if !declaration.important {
-                style.apply(&declaration.name, &declaration.value, parent.as_ref());
+                apply(declaration);
             }
         }
         for list in [scripted_normal, scripted_focus].into_iter().flatten() {
             for declaration in list {
-                style.apply(&declaration.name, &declaration.value, parent.as_ref());
+                apply(declaration);
             }
         }
         for (important, _, _, declaration) in &applicable {
             if *important {
-                style.apply(&declaration.name, &declaration.value, parent.as_ref());
+                apply(declaration);
             }
         }
         for declaration in &inline {
             if declaration.important {
-                style.apply(&declaration.name, &declaration.value, parent.as_ref());
+                apply(declaration);
             }
         }
         // C プロファイルのフォーカスは受像機が表示する（青い背景に白い文字）。C の文書は `:focus` を書かない。
@@ -759,9 +806,9 @@ mod tests {
             &document,
             &sheets,
             &Scripted {
-                normal: None,
                 focus: Some(&focus),
                 focused: Some(a),
+                ..Default::default()
             },
         );
         assert_eq!(styles[a.0].colour, 3);
@@ -791,6 +838,90 @@ mod tests {
         let styles = compute(&document, &sheets, &BTreeMap::new());
         assert_eq!(styles[document.by_id("in").unwrap().0].left, 7.0);
         assert_eq!(styles[document.by_id("out").unwrap().0].left, 0.0);
+    }
+
+    #[test]
+    fn initial_values_are_those_of_the_default_style_sheet() {
+        let document = dom::parse(r#"<bml><body id="b"><p id="p"/></body></bml>"#);
+        let styles = compute(&document, &[], &BTreeMap::new());
+        let body = &styles[document.by_id("b").unwrap().0];
+        let p = &styles[document.by_id("p").unwrap().0];
+        assert_eq!(body.get("background-color-index"), "0");
+        assert_eq!(p.get("background-color-index"), "8");
+        assert_eq!(p.get("color-index"), "0");
+        assert_eq!(p.get("grayscale-color-index"), "30 15");
+    }
+
+    #[test]
+    fn fixed_values_cannot_be_overridden() {
+        let document = dom::parse(
+            r#"<bml><body id="b" style="visibility:hidden"><p id="p" style="letter-spacing:4px;line-height:30px;z-index:3">ab<span id="s" style="letter-spacing:20px;line-height:10px">cd</span></p></body></bml>"#,
+        );
+        let sheets = css::parse_stylesheet(
+            "body{visibility:hidden !important} span{letter-spacing:9px !important}",
+        );
+        let styles = compute(&document, &sheets, &BTreeMap::new());
+        let body = &styles[document.by_id("b").unwrap().0];
+        let p = &styles[document.by_id("p").unwrap().0];
+        let span = &styles[document.by_id("s").unwrap().0];
+        assert_eq!(body.visibility, Visibility::Visible);
+        assert_eq!(p.visibility, Visibility::Visible);
+        assert_eq!(span.letter_spacing, 4.0);
+        assert_eq!(span.line_height, Some(30.0));
+        assert_eq!(p.get("z-index"), "auto");
+        assert!(is_fixed("a", "letter-spacing"));
+        assert!(!is_fixed("p", "letter-spacing"));
+    }
+
+    #[test]
+    fn dotted_and_dashed_borders_are_kept() {
+        let mut style = Style::default();
+        style.apply("border-style", &Value::Keyword("dashed".into()), None);
+        assert_eq!(style.border_style, BorderStyle::Dashed);
+        assert_eq!(style.get("border-style"), "dashed");
+        style.apply("border-style", &Value::Keyword("dotted".into()), None);
+        assert_eq!(style.get("border-style"), "dotted");
+        assert_eq!(BorderStyle::Dotted.dash_ratio(), 1.0);
+        assert_eq!(BorderStyle::Dashed.dash_ratio(), 3.0);
+    }
+
+    #[test]
+    fn the_pressed_element_takes_the_active_rules_instead_of_the_focus_rules() {
+        let document = dom::parse(
+            r#"<bml><body><p id="a" style="left:0px">t</p><p id="b" style="left:0px">u</p></body></bml>"#,
+        );
+        let sheets = css::parse_stylesheet(
+            "p:focus { color-index: 3; top: 1px } p:active { color-index: 4 }",
+        );
+        let a = document.by_id("a").unwrap();
+        let b = document.by_id("b").unwrap();
+        let mut active = BTreeMap::new();
+        active.insert(a, css::parse_declarations("background-color-index: 5"));
+        let pressed = compute_with(
+            &document,
+            &sheets,
+            &Scripted {
+                active: Some(&active),
+                focused: Some(a),
+                pressed: Some(a),
+                ..Default::default()
+            },
+        );
+        assert_eq!(pressed[a.0].colour, 4);
+        assert_eq!(pressed[a.0].top, 0.0);
+        assert_eq!(pressed[a.0].background, 5);
+        assert_eq!(pressed[b.0].colour, 0);
+        let released = compute_with(
+            &document,
+            &sheets,
+            &Scripted {
+                active: Some(&active),
+                focused: Some(a),
+                ..Default::default()
+            },
+        );
+        assert_eq!(released[a.0].colour, 3);
+        assert_eq!(released[a.0].background, 8);
     }
 
     #[test]

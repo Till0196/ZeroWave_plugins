@@ -16,6 +16,7 @@ use super::*;
 
 impl Browser {
     pub fn launch(&mut self, name: &str) {
+        self.write_content_group();
         let mut name = name.to_owned();
         for _ in 0..8 {
             match self.load(&name) {
@@ -43,6 +44,19 @@ impl Browser {
                 return;
             };
             name = next;
+        }
+    }
+
+    /// 選局のあと最初の文書を取るとき、`Ureg[0]` に service_id を `0xXXXX` で書く
+    /// （STD-B24 第二分冊 (2/2) 付属 2 A2-5.6.1、TR-B14 第二分冊）。C プロファイルは書かない（TR-B14 第三分冊）。
+    fn write_content_group(&mut self) {
+        let host = self.host();
+        if !host.new_group || host.broadcast.service == 0 {
+            return;
+        }
+        host.new_group = false;
+        if !crate::runtime::profile::is_c() {
+            host.ureg[0] = format!("0x{:04X}", host.broadcast.service);
         }
     }
 
@@ -153,12 +167,14 @@ impl Browser {
             if previous_component != next_component {
                 host.locked.retain(|lock| lock.ex);
             }
-            host.pending_focus = None;
+            host.queued.clear();
             host.pending_submit = None;
             host.pending_subscribe.clear();
             host.pending_locked.clear();
             host.watched.clear();
             host.fired.clear();
+            host.npt_referred.clear();
+            host.timer_fired.clear();
             host.page = Some(Page {
                 name: base.clone(),
                 document,
@@ -174,6 +190,7 @@ impl Browser {
                 laid: Laid::default(),
                 dirty: true,
                 focus: None,
+                pressed: None,
                 input_value_at_focus: None,
                 sizes: BTreeMap::new(),
             });
@@ -193,22 +210,31 @@ impl Browser {
                 self.host().page.as_mut().unwrap().clut = clut;
             }
         }
-        // フォーカスは nav-index 0 に（onfocus は走らない）。C プロファイルは文書の順の最初の要素（付属 4 5.1.6）。
+        // フォーカスは nav-index 0 に。C プロファイルは文書の順の最初の要素（付属 4 5.1.6）。
+        // その onfocus はグローバルコードの後、onload の前（付属 1 A1-5.1.3）。
         {
             let host = self.host();
-            let page = host.page.as_mut().unwrap();
-            page.focus = if crate::runtime::profile::is_c() {
+            let page = host.page.as_ref().unwrap();
+            let first = if crate::runtime::profile::is_c() {
                 c_profile_focusables(page).into_iter().next()
             } else {
                 find_nav_index(page, 0).filter(|id| focusable(page, *id))
             };
+            host.move_focus(first);
+            host.holding = true;
         }
         bindings::reset_globals(&mut self.context);
+        let mut left = false;
         for script in scripts {
             self.run_script(&script);
             if self.settle_after_script() {
-                return Ok(());
+                left = true;
+                break;
             }
+        }
+        self.host().holding = false;
+        if left || self.run_queued() {
+            return Ok(());
         }
         self.play_audio_objects();
         let onload = self.host().page.as_ref().and_then(|page| {
@@ -239,7 +265,11 @@ impl Browser {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        self.watch(watching);
+        if self.watch(watching) {
+            return Ok(());
+        }
+        // 時刻の過ぎた `TimerFired`、NPT の分かっている `NPTReferred` はすぐ（TR-B14 第二分冊 5.7.5、2.3.4.5）。
+        let _ = self.fire_timer_items() || self.fire_npt_referred();
         Ok(())
     }
 
@@ -334,9 +364,7 @@ impl Browser {
         if self.host().launch.is_some() {
             return true;
         }
-        if let Some(wanted) = self.host().pending_focus.take()
-            && self.focus(wanted)
-        {
+        if self.run_queued() {
             return true;
         }
         if let Some(form) = self.host().pending_submit.take() {
@@ -371,7 +399,9 @@ impl Browser {
             }
         }
         let pending = std::mem::take(&mut self.host().pending_subscribe);
-        if !pending.is_empty() && self.watch(pending) {
+        if !pending.is_empty()
+            && (self.watch(pending) || self.fire_timer_items() || self.fire_npt_referred())
+        {
             return true;
         }
         let locked = std::mem::take(&mut self.host().pending_locked);
@@ -437,19 +467,9 @@ impl Browser {
     }
 
     pub(super) fn restyle(&mut self) {
-        let host = self.host();
-        let Some(page) = &mut host.page else {
-            return;
-        };
-        page.styles = style::compute_with(
-            &page.document,
-            &page.sheets,
-            &style::Scripted {
-                normal: Some(&page.overrides),
-                focus: Some(&page.focus_overrides),
-                focused: page.focus,
-            },
-        );
+        if let Some(page) = &mut self.host().page {
+            page.restyle();
+        }
     }
 
     pub fn laid(&mut self) -> &Laid {
@@ -466,6 +486,22 @@ impl Browser {
             Some(page) => &page.laid,
             None => &EMPTY,
         }
+    }
+}
+
+impl Page {
+    pub(crate) fn restyle(&mut self) {
+        self.styles = style::compute_with(
+            &self.document,
+            &self.sheets,
+            &style::Scripted {
+                normal: Some(&self.overrides),
+                focus: Some(&self.focus_overrides),
+                active: Some(&self.active_overrides),
+                focused: self.focus,
+                pressed: self.pressed.map(|(id, _)| id),
+            },
+        );
     }
 }
 

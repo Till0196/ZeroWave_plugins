@@ -25,6 +25,8 @@ impl HostHooks for Jst {
 pub struct BmlClock {
     base_ms: f64,
     offset_ms: Cell<i64>,
+    /// `browser.sleep` が待ち終わる機械の時刻。それまでの `Date` はこの時刻で止める。
+    held_until_ms: Cell<i64>,
 }
 
 impl Default for BmlClock {
@@ -38,11 +40,17 @@ impl BmlClock {
         Self {
             base_ms: zwsdk::plug::host::monotonic_ms(),
             offset_ms: Cell::new(0),
+            held_until_ms: Cell::new(i64::MIN),
         }
     }
 
     pub fn set_offset_ms(&self, offset: i64) {
         self.offset_ms.set(offset);
+    }
+
+    pub fn hold_for(&self, millis: i64) {
+        let from = Self::machine_millis().max(self.held_until_ms.get());
+        self.held_until_ms.set(from.saturating_add(millis));
     }
 
     pub fn machine_millis() -> i64 {
@@ -59,7 +67,7 @@ impl Clock for BmlClock {
     }
 
     fn system_time_millis(&self) -> i64 {
-        Self::machine_millis() + self.offset_ms.get()
+        Self::machine_millis().max(self.held_until_ms.get()) + self.offset_ms.get()
     }
 }
 
@@ -129,10 +137,16 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 impl Civil {
+    /// 年は下の四桁で、符号は付けない（STD-B24 第二分冊 付属2 A2-5.4.4.3）。
     pub fn bml(&self) -> String {
         format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-            self.year, self.month, self.day, self.hour, self.minute, self.second
+            (self.year % 10_000).abs(),
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second
         )
     }
 }
@@ -151,6 +165,9 @@ mod tests {
         );
         assert_eq!(civil(0.0, -1).bml(), "1969-12-31T23:59:59");
         assert_eq!(civil(951_782_400_000.0, 0).bml(), "2000-02-29T00:00:00");
+        // 紀元前 1 年（-000001）と 10000 年。
+        assert_eq!(civil(-62_198_755_200_000.0, 0).bml(), "0001-01-01T00:00:00");
+        assert_eq!(civil(253_402_300_800_000.0, 0).bml(), "0000-01-01T00:00:00");
     }
 
     #[test]

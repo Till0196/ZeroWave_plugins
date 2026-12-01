@@ -70,7 +70,7 @@ pub(super) fn lock_module(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    lock_module_with(args, context, -1)
+    lock_module_with(args, context, false)
 }
 
 pub(super) fn lock_module_ex(
@@ -78,12 +78,13 @@ pub(super) fn lock_module_ex(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    lock_module_with(args, context, -2)
+    lock_module_with(args, context, true)
 }
 
-/// `lockModuleOnMemory` と `Ex`。一覧（DII）に無いモジュールは、無印なら status −1、
-/// Ex なら −2 の `ModuleLocked` を発生させる。一覧がまだなら来てから決める。
-fn lock_module_with(args: &[JsValue], context: &mut Context, missing: i32) -> JsResult<JsValue> {
+/// `lockModuleOnMemory` と `Ex`（STD-B24 第二分冊 (2/2) 付属 2 7.6.8、TR-B14 第二分冊 5.12.6.9）。
+/// 一覧（DII）に無いモジュールは、無印なら −1 を返し、Ex なら 1 を返して status −2 の `ModuleLocked`。
+/// 一覧がまだなら来てから決める。もう一方の関数でロックしたモジュールは NaN。
+fn lock_module_with(args: &[JsValue], context: &mut Context, ex: bool) -> JsResult<JsValue> {
     let name = string(args.first(), context);
     let host = host(context);
     let base = host.page.as_ref().map_or(String::new(), |p| p.name.clone());
@@ -91,15 +92,26 @@ fn lock_module_with(args: &[JsValue], context: &mut Context, missing: i32) -> Js
         return nan();
     };
     let key = (located.component, located.module);
-    let ex = missing == -2;
-    match host.locked.iter_mut().find(|lock| lock.key == key) {
-        Some(lock) => lock.ex |= ex,
+    if ex {
+        // Ex で取れるのは component_tag 0x40・0x50・0x60 の ES だけ（TR-B14 第二分冊 5.12.6.9 (6)）。
+        if !crate::runtime::profile::is_c() && !matches!(key.0, 0x40 | 0x50 | 0x60) {
+            return nan();
+        }
+        if host.resources.knows_components() && !host.resources.has_component(key.0) {
+            return Ok(JsValue::from(-3));
+        }
+    }
+    let missing = host.resources.has_listing(key.0) && !host.resources.is_listed(key.0, key.1);
+    match host.locked.iter().find(|lock| lock.key == key) {
+        Some(lock) if lock.ex != ex => return nan(),
+        Some(_) => {}
+        None if missing && !ex => return Ok(JsValue::from(-1)),
         None => host.locked.push(crate::runtime::Lock { key, ex }),
     }
     if host.resources.has_module(key.0, key.1) {
         host.pending_locked.push((name, 0));
-    } else if host.resources.has_listing(key.0) && !host.resources.is_listed(key.0, key.1) {
-        host.pending_locked.push((name, missing));
+    } else if missing {
+        host.pending_locked.push((name, if ex { -2 } else { -1 }));
     }
     Ok(JsValue::from(1))
 }
@@ -109,14 +121,34 @@ pub(super) fn unlock_module(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    unlock_module_with(args, context, false)
+}
+
+pub(super) fn unlock_module_ex(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    unlock_module_with(args, context, true)
+}
+
+/// ロックしていない・もう一方の関数でロックしたモジュールは外せない（NaN）。
+fn unlock_module_with(args: &[JsValue], context: &mut Context, ex: bool) -> JsResult<JsValue> {
     let name = string(args.first(), context);
     let host = host(context);
     let base = host.page.as_ref().map_or(String::new(), |p| p.name.clone());
     let Some(located) = Resources::locate(&base, &name) else {
         return nan();
     };
-    host.locked
-        .retain(|lock| lock.key != (located.component, located.module));
+    let key = (located.component, located.module);
+    let Some(at) = host
+        .locked
+        .iter()
+        .position(|lock| lock.key == key && lock.ex == ex)
+    else {
+        return nan();
+    };
+    host.locked.remove(at);
     Ok(JsValue::from(1))
 }
 
@@ -157,20 +189,34 @@ pub(super) fn locked_module_info(
     Ok(JsArray::from_iter(rows, context).into())
 }
 
+/// `arib://onid.tsid.sid.eid`（STD-B24 第二分冊 (2/2) 付属 2 9.2.6、-1 はいま選んでいるもの）が
+/// いまの番組なら真。ほかのサービスの番組は EIT を持たないので偽。
 pub(super) fn is_being_broadcast(
     _: &JsValue,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let name = string(args.first(), context);
-    let host = host(context);
-    let base = host.page.as_ref().map_or(String::new(), |p| p.name.clone());
-    let Some(located) = Resources::locate(&base, &name) else {
-        return nan();
+    let reference = string(args.first(), context);
+    let broadcast = &host(context).broadcast;
+    let current = [
+        broadcast.network,
+        broadcast.transport,
+        broadcast.service,
+        broadcast.event,
+    ];
+    let Some(rest) = reference.strip_prefix("arib://") else {
+        return Ok(JsValue::from(false));
     };
-    Ok(JsValue::from(
-        host.resources.is_listed(located.component, located.module),
-    ))
+    let parts: Vec<&str> = rest.split('.').collect();
+    if parts.len() != 4 || broadcast.service == 0 || broadcast.event == 0 {
+        return Ok(JsValue::from(false));
+    }
+    let same = parts.iter().zip(current).all(|(part, now)| {
+        *part == "-1"
+            || u16::from_str_radix(part.trim_start_matches("0x").trim_start_matches("0X"), 16)
+                .is_ok_and(|id| id == now)
+    });
+    Ok(JsValue::from(same))
 }
 
 pub(super) fn free_memory(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {

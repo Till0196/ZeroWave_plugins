@@ -115,7 +115,7 @@ fn an_event_timed_by_npt_waits_for_that_npt() {
     browser.event_message(0x40, 0, 0, 0x0101, Some(90_000 * 10), b"at10s");
     browser.event_message(0x40, 0, 0, 0x0101, Some(90_000 * 10), b"at10s");
     assert_eq!(ureg1(&mut browser), "");
-    browser.npt_reference(90_000 * 5);
+    browser.npt_reference(0x40, 90_000 * 5);
     browser.tick(1000.0);
     assert_eq!(ureg1(&mut browser), "");
     browser.tick(6000.0);
@@ -129,7 +129,7 @@ fn tuning_forgets_the_npt_and_the_events_waiting_for_it() {
     );
     browser.tick(0.0);
     browser.event_message(0x40, 0, 0, 0x0101, Some(90_000 * 10), b"at10s");
-    browser.npt_reference(90_000 * 5);
+    browser.npt_reference(0x40, 90_000 * 5);
     assert!(browser.host().npt.is_some());
     browser.retune();
     assert!(browser.host().npt.is_none(), "前の局の NPT が残った");

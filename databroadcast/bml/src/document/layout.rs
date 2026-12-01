@@ -166,7 +166,8 @@ fn block(
                         colour: background,
                     });
                 }
-                if style.border_style == BorderStyle::Solid && style.border_width > 0.0 {
+                // 点線・破線もここでは実線で（形は HTML のほう、[`crate::document::html`]）。
+                if style.border_style != BorderStyle::None && style.border_width > 0.0 {
                     laid.items.push(Item::Border {
                         rect,
                         width: style.border_width,
@@ -244,14 +245,17 @@ fn inline_text(
 
 fn paragraph(pieces: &[(String, Style)], style: &Style, inner: Rect, clut: &Clut, laid: &mut Laid) {
     let line_height = style.line_height.unwrap_or(style.font_size);
+    // 字間は次の文字があるときだけ（STD-B24 第二分冊 付属1 A1-6.3.2）。行の幅は最後の字間を除いて見る。
     let mut lines: Vec<Vec<(char, f32, &Style)>> = vec![Vec::new()];
     let mut used = 0.0;
+    let mut spacing = 0.0;
     for (text, piece) in pieces {
         for letter in text.chars() {
             match letter {
                 '\n' => {
                     lines.push(Vec::new());
                     used = 0.0;
+                    spacing = 0.0;
                     continue;
                 }
                 '\r' => continue,
@@ -262,13 +266,20 @@ fn paragraph(pieces: &[(String, Style)], style: &Style, inner: Rect, clut: &Clut
                 piece.font_size
             } else {
                 piece.font_size / 2.0
-            } + piece.letter_spacing;
-            if used + width > inner.w + 0.01 && used > 0.0 {
+            };
+            if used + spacing + width > inner.w + 0.01 && used > 0.0 {
                 lines.push(Vec::new());
                 used = 0.0;
+            } else if used > 0.0 {
+                used += spacing;
             }
-            lines.last_mut().unwrap().push((letter, width, piece));
+            let line = lines.last_mut().unwrap();
+            if let Some(last) = line.last_mut() {
+                last.1 += spacing;
+            }
+            line.push((letter, width, piece));
             used += width;
+            spacing = piece.letter_spacing;
         }
     }
     let mut y = inner.y;
@@ -379,6 +390,24 @@ mod tests {
         assert_eq!(runs[1].glyphs, [(0.0, 'う')]);
         assert_eq!(runs[1].y, 16.0);
         assert_eq!(runs[2].y, 32.0);
+    }
+
+    #[test]
+    fn letter_spacing_goes_only_between_letters() {
+        let (_, laid) = laid(
+            r#"<bml><body><p style="left:0px;width:60px;height:60px;font-size:24px;letter-spacing:4px;text-align:right">あい</p></body></bml>"#,
+            "",
+        );
+        let run = laid
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(run) => Some(run),
+                _ => None,
+            })
+            .expect("text");
+        assert_eq!(run.x, 8.0);
+        assert_eq!(run.glyphs, [(0.0, 'あ'), (28.0, 'い')]);
     }
 
     #[test]

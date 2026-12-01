@@ -240,6 +240,38 @@ fn a_missing_binary_table_is_null_and_the_script_goes_on() {
 }
 
 #[test]
+fn numbers_are_signed_32_bit_integers() {
+    let mut browser = a_browser_with(&[(
+        "startup.bml",
+        r#"<bml><head><script><![CDATA[
+            var u = browser.Ureg;
+            u[1] = String("7.9" - 0);
+            u[2] = String(2147483647 + 1);
+            u[3] = String(1 / 0);
+            u[4] = "a" + 1;
+            u[5] = String(7 / 2);
+            u[6] = String(-7 % 3);
+            var n = 5; n *= 3; n -= 1; n /= 4; n += 1;
+            u[7] = String(n);
+            var a = [10, 20, 30]; var i = 0; var calls = 0;
+            function at() { calls += 1; return a; }
+            a[i++] += 5; at()[2] *= 2; at().length -= 0;
+            u[8] = a.join(",") + ";" + i + ";" + calls;
+        ]]></script></head><body/></bml>"#,
+    )]);
+    let ureg = browser.registers().0;
+    assert_eq!(ureg[1], "7");
+    assert_eq!(ureg[2], "-2147483648");
+    assert_eq!(ureg[3], "NaN");
+    assert_eq!(ureg[4], "a1");
+    assert_eq!(ureg[5], "3");
+    assert_eq!(ureg[6], "-1");
+    assert_eq!(ureg[7], "4");
+    // 左辺は一度だけ評価する（`i++` も `at()` も一度ずつ）。
+    assert_eq!(ureg[8], "15,20,60;1;2");
+}
+
+#[test]
 fn character_codes_are_euc_jp_in_scripts() {
     let mut browser = a_tuned_browser();
     browser.set_wanted(true);
@@ -268,7 +300,7 @@ fn character_codes_are_euc_jp_in_scripts() {
 fn dates_are_japan_standard_time_in_the_bml_form() {
     let mut browser = a_browser_with(&[(
         "startup.bml",
-        r#"<bml><head><script><![CDATA[ function onInit(){ var d = new Date(0); var l = new Date(2026, 8, 12, 0, 30, 0); document.getElementById("p").firstChild.data = d.getHours() + "|" + d.toString() + "|" + (l.getTime() / 1000) + "|" + l.getTimezoneOffset() + "|" + (d instanceof Date); } ]]></script></head><body onload="onInit();"><p id="p" style="left:10px;top:10px;width:900px;height:30px;font-size:16px;">x</p></body></bml>"#,
+        r#"<bml><head><script><![CDATA[ function onInit(){ var d = new Date(0); var l = new Date(2026, 8, 12, 0, 30, 0); document.getElementById("p").firstChild.data = d.getHours() + "|" + d.toString() + "|" + browser.subDate(l, new Date(0), 1) + "|" + l.getTimezoneOffset() + "|" + (d instanceof Date); } ]]></script></head><body onload="onInit();"><p id="p" style="left:10px;top:10px;width:900px;height:30px;font-size:16px;">x</p></body></bml>"#,
     )]);
     let laid = browser.laid();
     let text = laid.items.iter().find_map(|item| match item {

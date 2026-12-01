@@ -1,14 +1,23 @@
 // Copyright 2026 Till0196
 // SPDX-License-Identifier: Apache-2.0
 
-//! NVRAM（`nvram://`）のデータの読み書き。
+//! NVRAM（`nvram://`・`nvrams://`）のデータの読み書き。
 
 use super::*;
 
 /// `nvram://` の名前をキーに。事業者専用の領域（`~/`・`local/`・`local_web/`）は
 /// `original_network_id` と `transport_stream_id` で分ける（ARIB TR-B14）。
 fn nvram_key(name: &str, broadcast: &Broadcast) -> Option<String> {
-    let rest = name.strip_prefix("nvram://")?;
+    area_key(name.strip_prefix("nvram://")?, broadcast)
+}
+
+/// `WithAccessCheck` の関数は `nvrams://`（アクセス制御のある領域）だけを読み書きし、
+/// 無印の関数は `nvrams://` に触れない（STD-B24 第二分冊 (2/2) 付属 2 9.2.10）。
+fn nvrams_key(name: &str, broadcast: &Broadcast) -> Option<String> {
+    area_key(name.strip_prefix("nvrams://")?, broadcast).map(|key| format!("nvrams/{key}"))
+}
+
+fn area_key(rest: &str, broadcast: &Broadcast) -> Option<String> {
     // 本体は一行に「名前、タブ、十六進」で残す。改行・タブなどの制御文字と長すぎる名前は拒否する。
     if rest.is_empty() || rest.len() > KEY_MOST || rest.chars().any(char::is_control) {
         return None;
@@ -40,15 +49,29 @@ fn field_bits(field: &table::Field) -> Option<usize> {
     (bits <= RECORD_MOST * 8).then_some(bits)
 }
 
+type KeyOf = fn(&str, &Broadcast) -> Option<String>;
+
 pub(super) fn read_persistent(
     _: &JsValue,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    read_with(args, context, nvram_key)
+}
+
+pub(super) fn read_persistent_checked(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    read_with(args, context, nvrams_key)
+}
+
+fn read_with(args: &[JsValue], context: &mut Context, key_of: KeyOf) -> JsResult<JsValue> {
     let name = string(args.first(), context);
     let structure = string(args.get(1), context);
     let broadcast = host(context).broadcast.clone();
-    let Some(key) = nvram_key(&name, &broadcast) else {
+    let Some(key) = key_of(&name, &broadcast) else {
         return Ok(JsValue::null());
     };
     let Some((_, fields)) = table::structure(&format!("0,{structure}")) else {
@@ -97,10 +120,22 @@ pub(super) fn write_persistent(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    write_with(args, context, nvram_key)
+}
+
+pub(super) fn write_persistent_checked(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    write_with(args, context, nvrams_key)
+}
+
+fn write_with(args: &[JsValue], context: &mut Context, key_of: KeyOf) -> JsResult<JsValue> {
     let name = string(args.first(), context);
     let structure = string(args.get(1), context);
     let broadcast = host(context).broadcast.clone();
-    let Some(key) = nvram_key(&name, &broadcast) else {
+    let Some(key) = key_of(&name, &broadcast) else {
         return nan();
     };
     let Some((_, fields)) = table::structure(&format!("0,{structure}")) else {
@@ -109,10 +144,18 @@ pub(super) fn write_persistent(
     let Some(data) = args.get(2).and_then(JsValue::as_object) else {
         return nan();
     };
-    let length = (data
+    let wanted = fields
+        .iter()
+        .filter(|field| field.kind != table::Kind::Pad)
+        .count();
+    let length = data
         .get(js_string!("length"), context)?
-        .to_number(context)? as usize)
-        .min(fields.len());
+        .to_number(context)?;
+    // 配列が構造の欄の数に足りなければ失敗（STD-B24 第二分冊 (2/2) 付属 2 A2-5.6.3 表 5-17）。
+    if length.is_nan() || length < wanted as f64 {
+        return nan();
+    }
+    let length = wanted;
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
         values.push(data.get(index as u32, context)?);
@@ -169,7 +212,7 @@ pub(super) fn write_persistent(
                     }
                     bit_count += field.length * 8;
                 } else {
-                    body.resize(field.length, 0);
+                    body.resize(field.length, b' ');
                 }
                 for byte in body {
                     for step in (0..8).rev() {

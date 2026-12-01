@@ -499,7 +499,7 @@ impl Engine {
                             );
                         }
                         isdb::bxml::Event::NptReference { npt, .. } => {
-                            self.browser.npt_reference(npt);
+                            self.browser.npt_reference(tag, npt);
                         }
                     }
                 }

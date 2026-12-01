@@ -134,11 +134,15 @@ pub(super) fn program_id(
 }
 
 pub(super) fn date_of(seconds: f64, context: &mut Context) -> JsResult<JsValue> {
+    date_of_ms(seconds * 1000.0, context)
+}
+
+pub(super) fn date_of_ms(millis: f64, context: &mut Context) -> JsResult<JsValue> {
     let date = context.global_object().get(js_string!("Date"), context)?;
     let Some(date) = date.as_object() else {
         return Ok(JsValue::null());
     };
-    let value = date.construct(&[JsValue::from(seconds * 1000.0)], None, context)?;
+    let value = date.construct(&[JsValue::from(millis)], None, context)?;
     Ok(value.into())
 }
 

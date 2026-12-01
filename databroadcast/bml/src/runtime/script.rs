@@ -3,14 +3,21 @@
 
 //! BML の ECMAScript を実行する前の書き換え。構文木で見つけて元の文に手を入れる
 //! （boa の出力は文字列をエスケープしない）。
-//! 割り算・`BinaryTable`・`a.length = n`・宣言し忘れた名前を、受信機と同じに動くよう書き換える。
+//! 四則と剰余・大小の比較・`typeof`・`BinaryTable`・`a.length = n`・宣言し忘れた名前を、
+//! 受信機と同じに動くよう書き換える。
+//!
+//! BML の数値は符号付き 32 ビットの整数（STD-B24 第二分冊 付属2 A2-5.4.2.2）なので、四則と剰余
+//! （複合代入も）を、結果を整数にする関数（[`ADD`] など、`bindings` が入れる）の呼び出しにする。
+//! 文字列の大小は EUC-JP の符号で比べ（A2-5.4.2.1）、ホストオブジェクトの `typeof` は
+//! "hostobject"（A2-5.4.4.2）なので、これも関数（[`LT`]・[`TYPEOF`] など）にする。
 
 use std::ops::ControlFlow;
 
 use boa_ast::expression::Expression;
 use boa_ast::expression::access::{PropertyAccess, PropertyAccessField};
 use boa_ast::expression::operator::assign::{AssignOp, AssignTarget};
-use boa_ast::expression::operator::binary::{ArithmeticOp, BinaryOp};
+use boa_ast::expression::operator::binary::{ArithmeticOp, BinaryOp, RelationalOp};
+use boa_ast::expression::operator::unary::UnaryOp;
 use boa_ast::expression::operator::update::UpdateTarget;
 use boa_ast::scope::Scope;
 use boa_ast::visitor::{VisitWith, Visitor};
@@ -18,8 +25,18 @@ use boa_ast::{Position, Spanned};
 use boa_interner::{Interner, Sym};
 use boa_parser::{Parser, Source};
 
+pub const ADD: &str = "__bml_add";
+pub const SUB: &str = "__bml_sub";
+pub const MUL: &str = "__bml_mul";
 pub const DIV: &str = "__bml_div";
+pub const MOD: &str = "__bml_mod";
+pub const ASSIGN: &str = "__bml_assign";
 pub const SETLEN: &str = "__bml_setlen";
+pub const LT: &str = "__bml_lt";
+pub const LE: &str = "__bml_le";
+pub const GT: &str = "__bml_gt";
+pub const GE: &str = "__bml_ge";
+pub const TYPEOF: &str = "__bml_typeof";
 
 /// 書き換えたスクリプト。読めなければ元のまま（実行してその場でエラーにする）。
 pub fn rewrite(source: &str) -> String {
@@ -170,9 +187,8 @@ impl<'ast> Visitor<'ast> for Finder {
 
     fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<()> {
         match node {
-            Expression::Binary(binary)
-                if self.bml && binary.op() == BinaryOp::Arithmetic(ArithmeticOp::Div) =>
-            {
+            Expression::Binary(binary) if self.bml && operation(binary.op()).is_some() => {
+                let name = operation(binary.op()).unwrap_or(DIV);
                 if let (Some(ls), Some(le), Some(rs), Some(re)) = (
                     self.start(binary.lhs()),
                     self.end(binary.lhs()),
@@ -189,16 +205,22 @@ impl<'ast> Visitor<'ast> for Finder {
                         .get(self.char_index(ls).wrapping_sub(1))
                         .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$');
                     let open = if glued {
-                        format!(" {DIV}(")
+                        format!(" {name}(")
                     } else {
-                        format!("{DIV}(")
+                        format!("{name}(")
                     };
                     self.push(ls, ls, &open, Kind::Open);
                     self.push(le, rs, ", ", Kind::Replace);
                     self.push(re, re, ")", Kind::Close);
                 }
             }
-            Expression::Assign(assign) if self.bml && assign.op() == AssignOp::Div => {
+            Expression::Assign(assign) if self.bml && compound(assign.op()).is_some() => {
+                let name = compound(assign.op()).unwrap_or(DIV);
+                if let AssignTarget::Access(PropertyAccess::Simple(access)) = assign.lhs()
+                    && self.assign_once(access, name, assign.rhs())
+                {
+                    return node.visit_with(self);
+                }
                 let lhs = match assign.lhs() {
                     AssignTarget::Identifier(id) => Some(Expression::Identifier(*id)),
                     AssignTarget::Access(access) => {
@@ -221,7 +243,7 @@ impl<'ast> Visitor<'ast> for Finder {
                         [self.char_index(ls)..self.char_index(le)]
                         .iter()
                         .collect();
-                    self.push(le, rs, &format!(" = {DIV}({text}, "), Kind::Replace);
+                    self.push(le, rs, &format!(" = {name}({text}, "), Kind::Replace);
                     self.push(re, re, ")", Kind::Close);
                 }
             }
@@ -266,6 +288,36 @@ impl<'ast> Visitor<'ast> for Finder {
                     self.push(ns, cs, "", Kind::Replace);
                 }
             }
+            Expression::Unary(unary) if self.bml && unary.op() == UnaryOp::TypeOf => {
+                let target = unary.target();
+                if let (Some(us), Some(ts), Some(te)) = (
+                    self.offsets.byte(unary.span().start()),
+                    self.start(target),
+                    self.end(target),
+                ) && us <= ts
+                    && ts <= te
+                {
+                    let mut inner = target;
+                    while let Expression::Parenthesized(p) = inner {
+                        inner = p.expression();
+                    }
+                    // 宣言されていない名前の `typeof` は投げずに "undefined"。名前なら読んでも何も起きない。
+                    let open = if matches!(inner, Expression::Identifier(_)) {
+                        let text: String = self.offsets.source
+                            [self.char_index(ts)..self.char_index(te)]
+                            .iter()
+                            .collect();
+                        format!("{TYPEOF}(typeof {text} == \"undefined\" ? void 0 : ")
+                    } else {
+                        format!("{TYPEOF}(")
+                    };
+                    self.push(us, ts, &open, Kind::Replace);
+                    self.push(te, te, ")", Kind::Close);
+                }
+            }
+            Expression::Literal(literal) if self.bml && literal.as_string().is_some() => {
+                self.unicode_escapes(literal.span());
+            }
             Expression::Identifier(id) if self.declare => {
                 self.read.insert(id.sym());
             }
@@ -275,7 +327,135 @@ impl<'ast> Visitor<'ast> for Finder {
     }
 }
 
+fn operation(op: BinaryOp) -> Option<&'static str> {
+    match op {
+        BinaryOp::Arithmetic(ArithmeticOp::Add) => Some(ADD),
+        BinaryOp::Arithmetic(ArithmeticOp::Sub) => Some(SUB),
+        BinaryOp::Arithmetic(ArithmeticOp::Mul) => Some(MUL),
+        BinaryOp::Arithmetic(ArithmeticOp::Div) => Some(DIV),
+        BinaryOp::Arithmetic(ArithmeticOp::Mod) => Some(MOD),
+        BinaryOp::Relational(RelationalOp::LessThan) => Some(LT),
+        BinaryOp::Relational(RelationalOp::LessThanOrEqual) => Some(LE),
+        BinaryOp::Relational(RelationalOp::GreaterThan) => Some(GT),
+        BinaryOp::Relational(RelationalOp::GreaterThanOrEqual) => Some(GE),
+        _ => None,
+    }
+}
+
+fn compound(op: AssignOp) -> Option<&'static str> {
+    match op {
+        AssignOp::Add => Some(ADD),
+        AssignOp::Sub => Some(SUB),
+        AssignOp::Mul => Some(MUL),
+        AssignOp::Div => Some(DIV),
+        AssignOp::Mod => Some(MOD),
+        _ => None,
+    }
+}
+
 impl Finder {
+    /// 文字列の `\uXXXX` は使えない（STD-B24 第二分冊 付属2 A2-5.4.2.1）。知らない
+    /// エスケープの `\` は落とすので、`"\u3042"` は `"u3042"`。
+    fn unicode_escapes(&mut self, span: boa_ast::Span) {
+        let (Some(start), Some(end)) = (
+            self.offsets.byte(span.start()),
+            self.offsets.byte(span.end()),
+        ) else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        let raw = &self.offsets.source[self.char_index(start)..self.char_index(end)];
+        let mut text = String::with_capacity(raw.len());
+        let mut changed = false;
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == '\\' && i + 1 < raw.len() {
+                if raw[i + 1] == 'u' {
+                    changed = true;
+                } else {
+                    text.push('\\');
+                    text.push(raw[i + 1]);
+                    i += 1;
+                }
+            } else {
+                text.push(raw[i]);
+            }
+            i += 1;
+        }
+        if changed {
+            self.push(start, end, &text, Kind::Replace);
+        }
+    }
+
+    /// `o.p op= r` と `o[k] op= r` を `__bml_assign(o, k, op, () => (r))` に。左辺の `o` と `k` は
+    /// 一度だけ評価し、読んでから右辺を評価する（ECMA-262 第 2 版 11.13.2）。`o.p = op(o.p, r)`
+    /// と写すと、`a[i++] += 1` の `i++` が二度走る。
+    fn assign_once(
+        &mut self,
+        access: &boa_ast::expression::access::SimplePropertyAccess,
+        name: &str,
+        rhs: &Expression,
+    ) -> bool {
+        let (Some(os), Some(oe), Some(rs), Some(re)) = (
+            self.start(access.target()),
+            self.end(access.target()),
+            self.start(rhs),
+            self.end(rhs),
+        ) else {
+            return false;
+        };
+        let middle = match access.field() {
+            PropertyAccessField::Const(field) => {
+                let (Some(fs), Some(fe)) = (
+                    self.offsets.byte(field.span().start()),
+                    self.offsets.byte(field.span().end()),
+                ) else {
+                    return false;
+                };
+                if !(oe <= fs && fs <= fe && fe <= rs) {
+                    return false;
+                }
+                let key: String = self.offsets.source[self.char_index(fs)..self.char_index(fe)]
+                    .iter()
+                    .collect();
+                vec![(oe, rs, format!(", \"{key}\", {name}, () => ("))]
+            }
+            PropertyAccessField::Expr(index) => {
+                let (Some(is), Some(ie)) = (self.start(index), self.end(index)) else {
+                    return false;
+                };
+                if !(oe <= is && is <= ie && ie <= rs) {
+                    return false;
+                }
+                vec![
+                    (oe, is, ", ".to_owned()),
+                    (ie, rs, format!(", {name}, () => (")),
+                ]
+            }
+        };
+        if !(os <= oe && rs <= re) {
+            return false;
+        }
+        let glued = self
+            .offsets
+            .source
+            .get(self.char_index(os).wrapping_sub(1))
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$');
+        let open = if glued {
+            format!(" {ASSIGN}(")
+        } else {
+            format!("{ASSIGN}(")
+        };
+        self.push(os, os, &open, Kind::Open);
+        for (start, end, text) in middle {
+            self.push(start, end, &text, Kind::Replace);
+        }
+        self.push(re, re, "))", Kind::Close);
+        true
+    }
+
     fn char_index(&self, byte: usize) -> usize {
         self.offsets
             .bytes
@@ -383,7 +563,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "__bml_setlen(wBa, __bml_setlen(wBm, __bml_setlen(wBs, 0))); __bml_setlen(x[i], n + 1); if (a.length == 0) b = a.length;"
+            "__bml_setlen(wBa, __bml_setlen(wBm, __bml_setlen(wBs, 0))); __bml_setlen(x[i], __bml_add(n, 1)); if (a.length == 0) b = a.length;"
         );
     }
 
@@ -405,6 +585,22 @@ mod tests {
     }
 
     #[test]
+    fn the_four_operations_and_the_remainder_become_integer_calls() {
+        assert_eq!(
+            rewrite("x = a + b - c * d % e; s += \"x\"; n -= 1; n *= 2; n %= 3;"),
+            "x = __bml_sub(__bml_add(a, b), __bml_mod(__bml_mul(c, d), e)); s = __bml_add(s, \"x\"); n = __bml_sub(n, 1); n = __bml_mul(n, 2); n = __bml_mod(n, 3);"
+        );
+        assert_eq!(
+            rewrite("i++; j = -k; f(a == b);"),
+            "i++; j = -k; f(a == b);"
+        );
+        assert_eq!(
+            rewrite("a[i++] += 1; o.p *= x + 1; m[k][2] -= f();"),
+            "__bml_assign(a, i++, __bml_add, () => (1)); __bml_assign(o, \"p\", __bml_mul, () => (__bml_add(x, 1))); __bml_assign(m[k], 2, __bml_sub, () => (f()));"
+        );
+    }
+
+    #[test]
     fn nested_divisions_are_wrapped_from_the_outside() {
         assert_eq!(
             rewrite("y = a / b / c;"),
@@ -416,7 +612,7 @@ mod tests {
         );
         assert_eq!(
             rewrite("y = (a + b) / (c / d);"),
-            "y = __bml_div((a + b), (__bml_div(c, d)));"
+            "y = __bml_div((__bml_add(a, b)), (__bml_div(c, d)));"
         );
     }
 
@@ -439,6 +635,34 @@ mod tests {
                 "var seen = (gNever != null);",
             )))
             .expect("an undeclared name reads as undefined");
+    }
+
+    #[test]
+    fn comparisons_and_typeof_become_calls() {
+        assert_eq!(
+            rewrite(
+                "if (a < b && c >= d + 1) x = typeof o.p; for (i = 0; i <= n; i++) {} y = p > q;"
+            ),
+            "if (__bml_lt(a, b) && __bml_ge(c, __bml_add(d, 1))) x = __bml_typeof(o.p); for (i = 0; __bml_le(i, n); i++) {} y = __bml_gt(p, q);"
+        );
+        assert_eq!(
+            rewrite("t = typeof gX; u = typeof(gY) == \"undefined\"; v = (k in o) == (a == b);"),
+            "t = __bml_typeof(typeof gX == \"undefined\" ? void 0 : gX); u = __bml_typeof(typeof (gY) == \"undefined\" ? void 0 : (gY)) == \"undefined\"; v = (k in o) == (a == b);"
+        );
+        assert_eq!(
+            rewrite_length("if (a < b) t = typeof x;"),
+            "if (a < b) t = typeof x;"
+        );
+    }
+
+    #[test]
+    fn unicode_escapes_in_strings_lose_their_backslash() {
+        let source = r#"var s = "\u3042\\u"; var r = 'a\nb'; f("x" + "\u0041");"#;
+        assert_eq!(
+            rewrite(source),
+            r#"var s = "u3042\\u"; var r = 'a\nb'; f(__bml_add("x", "u0041"));"#
+        );
+        assert_eq!(rewrite_length(source), source);
     }
 
     #[test]

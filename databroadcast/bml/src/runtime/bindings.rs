@@ -20,6 +20,7 @@ use crate::runtime::{Broadcast, Event, Host, Request, leaving};
 
 mod binary_table;
 mod browser;
+mod builtins;
 mod document_object;
 mod element;
 mod epg;
@@ -33,6 +34,7 @@ mod time;
 
 use binary_table::*;
 use browser::*;
+use builtins::*;
 use document_object::*;
 use element::*;
 use epg::*;
@@ -93,13 +95,91 @@ fn note(context: &mut Context, what: String) {
     host(context).requests.push(Request::Log(what));
 }
 
-fn integer_div(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let a = number(args.first(), context);
-    let b = number(args.get(1), context);
-    if b == 0.0 || a.is_nan() || b.is_nan() {
-        return Ok(JsValue::nan());
+fn integer_add(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let a = args
+        .first()
+        .cloned()
+        .unwrap_or_default()
+        .to_primitive(context, boa_engine::value::PreferredType::Default)?;
+    let b = args
+        .get(1)
+        .cloned()
+        .unwrap_or_default()
+        .to_primitive(context, boa_engine::value::PreferredType::Default)?;
+    if a.is_string() || b.is_string() {
+        return a.add(&b, context);
     }
-    Ok(JsValue::from((a / b).trunc()))
+    integer_of(&[a, b], context, |a, b| a + b)
+}
+
+fn integer_sub(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, |a, b| a - b)
+}
+
+fn integer_mul(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, |a, b| a * b)
+}
+
+fn integer_div(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, |a, b| a / b)
+}
+
+fn integer_mod(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    integer_of(args, context, |a, b| a % b)
+}
+
+/// `__bml_assign(o, k, op, r)`: `o[k] op= r()`。`o` と `k` は呼ぶ側で一度だけ評価してあり、
+/// `o[k]` を読んでから右辺を評価する（ECMA-262 第 2 版 11.13.2、`script` の書き換え）。
+fn compound_assign(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let object = args
+        .first()
+        .cloned()
+        .unwrap_or_default()
+        .to_object(context)?;
+    let key = args
+        .get(1)
+        .cloned()
+        .unwrap_or_default()
+        .to_property_key(context)?;
+    let current = object.get(key.clone(), context)?;
+    let callable = |at: usize| {
+        args.get(at)
+            .and_then(JsValue::as_callable)
+            .ok_or_else(|| JsNativeError::typ().with_message("__bml_assign: not a function"))
+    };
+    let (op, rhs) = (callable(2)?, callable(3)?);
+    let right = rhs.call(&JsValue::undefined(), &[], context)?;
+    let value = op.call(&JsValue::undefined(), &[current, right], context)?;
+    object.set(key, value.clone(), false, context)?;
+    Ok(value)
+}
+
+/// 演算の結果を BML の数値に。数値は符号付き 32 ビットの整数で（STD-B24 第二分冊 付属2
+/// A2-5.4.2.2）、2^31 を超えた分は実装に任されるので折り返す。Infinity は無く、0 で割れば NaN
+/// （A2-5.4.3.2）。文字列は先に BML の決まりで数にする（"2.5" は 2）。
+fn integer_of(
+    args: &[JsValue],
+    context: &mut Context,
+    op: fn(f64, f64) -> f64,
+) -> JsResult<JsValue> {
+    let a = number_of(&args.first().cloned().unwrap_or_default(), context)?;
+    let b = number_of(&args.get(1).cloned().unwrap_or_default(), context)?;
+    let n = op(a, b);
+    Ok(if n.is_finite() {
+        JsValue::from(int32(n))
+    } else {
+        JsValue::nan()
+    })
+}
+
+/// ECMAScript の ToInt32 と同じ折り返し。
+fn int32(n: f64) -> i32 {
+    let wrapped = n.trunc().rem_euclid(4_294_967_296.0);
+    if wrapped >= 2_147_483_648.0 {
+        (wrapped - 4_294_967_296.0) as i32
+    } else {
+        wrapped as i32
+    }
 }
 
 /// `__bml_setlen(a, n)`: native の `set` はインラインキャッシュに乗らないので、`length` の
@@ -180,12 +260,21 @@ fn patch(
 }
 
 pub(crate) fn install(context: &mut Context) {
-    let div = function(context, integer_div);
-    let _ = context.register_global_property(
-        js_string!(crate::runtime::script::DIV),
-        div,
-        Attribute::all(),
-    );
+    use crate::runtime::script::{ADD, ASSIGN, DIV, MOD, MUL, SUB};
+    for (name, f) in [
+        (
+            ADD,
+            integer_add as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
+        ),
+        (SUB, integer_sub),
+        (MUL, integer_mul),
+        (DIV, integer_div),
+        (MOD, integer_mod),
+        (ASSIGN, compound_assign),
+    ] {
+        let operation = function(context, f);
+        let _ = context.register_global_property(JsString::from(name), operation, Attribute::all());
+    }
     let setlen = function(context, set_length);
     let _ = context.register_global_property(
         js_string!(crate::runtime::script::SETLEN),
@@ -227,6 +316,7 @@ pub(crate) fn install(context: &mut Context) {
     context
         .register_global_property(js_string!("CSVTable"), csv, Attribute::all())
         .expect("a fresh global");
+    install_builtins(context);
 }
 
 pub(crate) fn reset_globals(context: &mut Context) {
