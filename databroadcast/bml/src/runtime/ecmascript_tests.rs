@@ -71,7 +71,7 @@ fn host_objects_are_typed_hostobject() {
         var p = document.getElementById("p");
         u[1] = [typeof browser, typeof document, typeof browser.Ureg, typeof p, typeof p.normalStyle, typeof (browser)].join(",");
         u[2] = [typeof {}, typeof [], typeof "s", typeof 1, typeof null, typeof gNothing, typeof browser.random].join(",");
-        u[3] = Object.prototype.toString.call(browser) + Object.prototype.toString.call({});
+        u[3] = String(browser) + String({});
         "#,
     );
     assert_eq!(
@@ -130,4 +130,16 @@ fn functions_print_as_their_name_and_cannot_be_made_from_text() {
 fn unicode_escapes_are_not_read_in_strings() {
     let ureg = ureg_after(r#"u[1] = "\u3042" + "|" + "a\nb".length;"#);
     assert_eq!(ureg[1], "u3042|3");
+}
+
+/// 長い連なりも、入れ子の深い呼び出しにならずに計算できる。
+#[test]
+fn a_long_run_of_additions_is_added_left_to_right() {
+    let terms = vec!["1"; 300].join(" + ");
+    let ureg = ureg_after(&format!(
+        r#"u[1] = String({terms}); u[2] = 1 + 2 + "3" + 4 + 5; u[3] = String(10 - 3 - 2);"#
+    ));
+    assert_eq!(ureg[1], "300");
+    assert_eq!(ureg[2], "3345");
+    assert_eq!(ureg[3], "5");
 }

@@ -66,6 +66,22 @@ fn function(
     FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(f)).build()
 }
 
+/// 二項演算子の関数。`a + b + c` は `__bml_add(a, b, c)` で届くので、左から二つずつ計算する。
+fn operator(
+    context: &mut Context,
+    f: fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
+) -> boa_engine::object::builtins::JsFunction {
+    let folded = NativeFunction::from_copy_closure(move |this, args, context| {
+        let mut values = args.iter().cloned();
+        let mut value = values.next().unwrap_or_default();
+        for right in values {
+            value = f(this, &[value, right], context)?;
+        }
+        Ok(value)
+    });
+    FunctionObjectBuilder::new(context.realm(), folded).build()
+}
+
 fn string(value: Option<&JsValue>, context: &mut Context) -> String {
     match value {
         Some(value) if !value.is_undefined() && !value.is_null() => value
@@ -78,7 +94,7 @@ fn string(value: Option<&JsValue>, context: &mut Context) -> String {
 
 fn number(value: Option<&JsValue>, context: &mut Context) -> f64 {
     match value {
-        Some(value) => value.to_number(context).unwrap_or(f64::NAN),
+        Some(value) => number_of(value, context).unwrap_or(f64::NAN),
         None => f64::NAN,
     }
 }
@@ -164,12 +180,16 @@ fn integer_of(
 ) -> JsResult<JsValue> {
     let a = number_of(&args.first().cloned().unwrap_or_default(), context)?;
     let b = number_of(&args.get(1).cloned().unwrap_or_default(), context)?;
-    let n = op(a, b);
-    Ok(if n.is_finite() {
+    Ok(bml_number(op(a, b)))
+}
+
+/// BML の数値に。有限なら符号付き 32 ビットに折り返し、ほかは NaN。
+fn bml_number(n: f64) -> JsValue {
+    if n.is_finite() {
         JsValue::from(int32(n))
     } else {
         JsValue::nan()
-    })
+    }
 }
 
 /// ECMAScript の ToInt32 と同じ折り返し。
@@ -187,7 +207,10 @@ fn int32(n: f64) -> i32 {
 fn set_length(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = args.get(1).cloned().unwrap_or_default();
     if let Some(object) = args.first().and_then(JsValue::as_object) {
-        object.set(js_string!("length"), value.clone(), false, context)?;
+        // ECMA-262 第 2 版 15.4.5.1 の ToUint32 と同じく NaN は 0。
+        let length = number_of(&value, context)?;
+        let length = JsValue::from(if length.is_nan() { 0.0 } else { length });
+        object.set(js_string!("length"), length, false, context)?;
     }
     Ok(value)
 }
@@ -203,10 +226,12 @@ fn log_request(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
 /// 文字の符号は EUC-JP（STD-B24 第二分冊 (2/2) 付属 2 5.4.3.4）。あ → 0xA4A2。
 fn char_code_at(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let text = this.to_string(context)?.to_std_string_escaped();
+    // 位置は ToInteger（NaN は 0、ECMA-262 第 2 版 15.5.4.5）。
     let index = match args.first() {
-        Some(v) if !v.is_undefined() => v.to_number(context)?,
-        _ => 0.0,
+        Some(v) => number_of(v, context)?,
+        None => 0.0,
     };
+    let index = if index.is_nan() { 0.0 } else { index };
     if !index.is_finite() || index < 0.0 {
         return nan();
     }
@@ -220,7 +245,7 @@ fn char_code_at(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
 fn from_char_code(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let mut out = String::new();
     for arg in args {
-        let code = arg.to_number(context)?;
+        let code = number_of(arg, context)?;
         if code.is_finite()
             && code >= 0.0
             && let Some(letter) = crate::media::text::from_euc_code(code as u32)
@@ -260,21 +285,10 @@ fn patch(
 }
 
 pub(crate) fn install(context: &mut Context) {
-    use crate::runtime::script::{ADD, ASSIGN, DIV, MOD, MUL, SUB};
-    for (name, f) in [
-        (
-            ADD,
-            integer_add as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
-        ),
-        (SUB, integer_sub),
-        (MUL, integer_mul),
-        (DIV, integer_div),
-        (MOD, integer_mod),
-        (ASSIGN, compound_assign),
-    ] {
-        let operation = function(context, f);
-        let _ = context.register_global_property(JsString::from(name), operation, Attribute::all());
-    }
+    use crate::runtime::script::ASSIGN;
+    trim_to_bml(context);
+    let assign = function(context, compound_assign);
+    let _ = context.register_global_property(js_string!(ASSIGN), assign, Attribute::all());
     let setlen = function(context, set_length);
     let _ = context.register_global_property(
         js_string!(crate::runtime::script::SETLEN),

@@ -148,9 +148,7 @@ fn write_with(args: &[JsValue], context: &mut Context, key_of: KeyOf) -> JsResul
         .iter()
         .filter(|field| field.kind != table::Kind::Pad)
         .count();
-    let length = data
-        .get(js_string!("length"), context)?
-        .to_number(context)?;
+    let length = number_of(&data.get(js_string!("length"), context)?, context)?;
     // 配列が構造の欄の数に足りなければ失敗（STD-B24 第二分冊 (2/2) 付属 2 A2-5.6.3 表 5-17）。
     if length.is_nan() || length < wanted as f64 {
         return nan();
@@ -187,7 +185,7 @@ fn write_with(args: &[JsValue], context: &mut Context, key_of: KeyOf) -> JsResul
                 let Some(width) = field_bits(field) else {
                     return nan();
                 };
-                let number = value.to_number(context).unwrap_or(0.0) as i64;
+                let number = number_of(&value, context).unwrap_or(0.0) as i64;
                 for step in (0..width).rev() {
                     // 64 ビットより上は符号で埋める（シフトがあふれないように）。
                     let shifted = number.checked_shr(step as u32).unwrap_or(number >> 63);
