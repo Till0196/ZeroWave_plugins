@@ -46,7 +46,7 @@ pub(super) fn browser_object(context: &mut Context) -> JsObject {
         ("epgGetEventStartTime", event_start_time, 1),
         ("epgGetEventDuration", event_duration, 1),
         ("epgTune", epg_tune, 1),
-        ("epgTuneToComponent", epg_tune, 1),
+        ("epgTuneToComponent", epg_tune_to_component, 1),
         ("epgIsReserved", epg_is_reserved, 1),
         ("getTuningLinkageSource", tuning_linkage_source, 0),
         ("getTuningLinkageType", tuning_linkage_type, 0),

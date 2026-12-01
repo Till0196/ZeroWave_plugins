@@ -356,7 +356,7 @@ fn a_marquee_moves_left_half_a_letter_a_tick() {
         r#"<bml><body><p id="m" style="left:0px;top:0px;width:100px;height:24px;font-size:24px;display:-wap-marquee;-wap-marquee-speed:fast;-wap-marquee-loop:infinite;">ab</p></body></bml>"#,
     )]);
     let at = |browser: &mut Browser| {
-        let html = browser.html().unwrap().markup;
+        let html = browser.showing().html().unwrap().markup;
         let i = html.find("<p style=\"left:").unwrap() + 15;
         html[i..]
             .split("px")

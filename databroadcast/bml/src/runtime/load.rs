@@ -7,7 +7,6 @@ use boa_engine::Source;
 
 use crate::document::css;
 use crate::document::dom;
-use crate::document::layout;
 use crate::document::style;
 use crate::media::text;
 
@@ -191,6 +190,7 @@ impl Browser {
                 dirty: true,
                 focus: None,
                 pressed: None,
+                held: None,
                 input_value_at_focus: None,
                 sizes: BTreeMap::new(),
             });
@@ -343,7 +343,7 @@ impl Browser {
                 }
             }
         }
-        self.host().launch.is_some()
+        self.host().leaving_page()
     }
 
     pub(super) fn run_handler(&mut self, handler: &str, event: Event) -> bool {
@@ -361,7 +361,7 @@ impl Browser {
             self.close();
             return true;
         }
-        if self.host().launch.is_some() {
+        if self.host().leaving_page() {
             return true;
         }
         if self.run_queued() {
@@ -467,25 +467,11 @@ impl Browser {
     }
 
     pub(super) fn restyle(&mut self) {
-        if let Some(page) = &mut self.host().page {
-            page.restyle();
-        }
+        self.showing().restyle();
     }
 
     pub fn laid(&mut self) -> &Laid {
-        let dirty = self.host().page.as_ref().is_some_and(|page| page.dirty);
-        if dirty {
-            self.restyle();
-            let host = self.host();
-            let page = host.page.as_mut().unwrap();
-            page.laid = layout::lay_out(&page.document, &page.styles, &page.clut);
-            page.dirty = false;
-        }
-        static EMPTY: std::sync::LazyLock<Laid> = std::sync::LazyLock::new(Laid::default);
-        match &self.host().page {
-            Some(page) => &page.laid,
-            None => &EMPTY,
-        }
+        self.showing().into_laid()
     }
 }
 
@@ -499,7 +485,7 @@ impl Page {
                 focus: Some(&self.focus_overrides),
                 active: Some(&self.active_overrides),
                 focused: self.focus,
-                pressed: self.pressed.map(|(id, _)| id),
+                pressed: self.pressed,
             },
         );
     }

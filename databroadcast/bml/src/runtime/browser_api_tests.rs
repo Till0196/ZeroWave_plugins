@@ -5,6 +5,8 @@
 
 use super::tests::a_browser_with;
 use super::*;
+use crate::media::text;
+use crate::resource::File;
 
 fn ureg1(browser: &mut Browser) -> String {
     browser.registers().0[1].clone()
@@ -248,4 +250,127 @@ fn the_first_document_finds_the_service_id_in_ureg_0() {
     assert_eq!(ureg1(&mut browser), "0x0400");
     browser.eval(r#"browser.launchDocument("/40/0000/startup.bml");"#);
     assert_eq!(ureg1(&mut browser), "mine", "同じ局の次の文書で書き直した");
+}
+
+/// 待てるなら、そのときの文書を見せてから待つ（`Browser::set_sleeper`）。
+#[test]
+fn a_sleep_shows_the_document_as_it_is_and_then_waits() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mut browser = a_browser_with(&[(
+        "startup.bml",
+        r#"<bml><body><p id="p" style="left:0px;top:0px;width:200px;height:30px;">x</p></body></bml>"#,
+    )]);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let saw = Rc::clone(&seen);
+    browser.set_sleeper(Box::new(move |showing, ms| {
+        let markup = showing.html().map(|html| html.markup).unwrap_or_default();
+        saw.borrow_mut()
+            .push((ms, markup.contains("before"), markup.contains("after")));
+        true
+    }));
+    browser.eval(
+        r#"var p = document.getElementById("p").firstChild; p.data = "before"; browser.Ureg[1] = String(browser.sleep(500)); p.data = "after";"#,
+    );
+    assert_eq!(*seen.borrow(), [(500, true, false)]);
+    assert_eq!(browser.registers().0[1], "1");
+}
+
+/// 2000-01-01 00:30:00 JST から一時間の番組と、その次の番組。
+fn a_browser_with_two_events() -> Browser {
+    let mut browser = a_browser_with(&[("startup.bml", "<bml><body/></bml>")]);
+    browser.set_broadcast(Broadcast {
+        network: 0x7fe6,
+        transport: 0x7fe6,
+        service: 0x0400,
+        event: 0x1234,
+        start: Some(946_654_200),
+        duration: Some(3600),
+        next: Some((0x1235, Some(946_657_800), Some(1800), String::new())),
+        ..Broadcast::default()
+    });
+    browser
+}
+
+#[test]
+fn the_present_and_following_events_have_their_times() {
+    let mut browser = a_browser_with_two_events();
+    assert_eq!(
+        run(
+            &mut browser,
+            r#"var b = browser;
+            browser.Ureg[1] = b.epgGetEventStartTime("arib://7fe6.7fe6.0400.1234").getMinutes() + "|"
+                + b.epgGetEventDuration("arib://-1.-1.-1.1234") + "|"
+                + b.epgGetEventStartTime("arib-dc://7fe6.-1.0400.1235").getHours() + "|"
+                + b.epgGetEventDuration("arib://-1.-1.-1.1235") + "|"
+                + b.epgGetEventStartTime("arib://-1.-1.-1.1236") + "|"
+                + b.epgGetEventDuration("arib://-1.-1.-1.-1") + "|"
+                + b.epgGetEventStartTime("arib://-1.-1.0401.1234") + "|"
+                + b.epgGetEventStartTime("arib://7fe6x.7fe6.0400.1234");"#
+        ),
+        "30|3600|1|1800|null|NaN|null|null"
+    );
+}
+
+/// いまの番組の情報が変わる前に次の番組が始まっても、時刻で放送中かを決める。
+#[test]
+fn is_being_broadcast_goes_by_the_clock() {
+    let mut browser = a_browser_with_two_events();
+    browser.set_clock_as_now(true);
+    browser.set_clock(946_658_000);
+    assert_eq!(
+        run(
+            &mut browser,
+            r#"browser.Ureg[1] = browser.isBeingBroadcast("arib://-1.-1.-1.1234") + "|"
+                + browser.isBeingBroadcast("arib://-1.-1.-1.1235") + "|"
+                + browser.isBeingBroadcast("arib://-1.-1.-1.-1");"#
+        ),
+        "false|true|false"
+    );
+}
+
+#[test]
+fn a_component_of_the_same_service_opens_its_own_document() {
+    let mut browser = a_browser_with(&[(
+        "startup.bml",
+        r#"<bml><head><script><![CDATA[ function go(){ browser.epgTuneToComponent("arib-dc://-1.-1.-1/41"); browser.Ureg[1] = "after"; } ]]></script></head><body/></bml>"#,
+    )]);
+    browser.listed(0x41, vec![(0, 1)]);
+    browser.arrived(
+        0x41,
+        0,
+        1,
+        vec![File {
+            location: "startup.bml".into(),
+            content_type: "text/x-arib-bml".into(),
+            body: text::encode(r#"<bml><body onload="browser.Ureg[2] = 'opened';"/></bml>"#),
+        }],
+    );
+    browser.eval("go();");
+    let (ureg, _) = browser.registers();
+    assert_eq!(ureg[1], "", "呼んだ後は実行しない");
+    assert_eq!(ureg[2], "opened");
+    assert_eq!(browser.host().entry, Some((0x41, 0)));
+}
+
+#[test]
+fn a_component_of_another_service_is_tuned_to() {
+    let mut browser = a_browser_with(&[("startup.bml", "<bml><body/></bml>")]);
+    browser.take_requests();
+    browser.eval(
+        r#"browser.epgTuneToComponent("arib-dc://7fe6.7fe6.0408/40"); browser.Ureg[1] = "after";"#,
+    );
+    let tuned = browser.take_requests().into_iter().any(|request| {
+        matches!(
+            request,
+            Request::Tune {
+                network: 0x7fe6,
+                transport: 0x7fe6,
+                service: 0x0408
+            }
+        )
+    });
+    assert!(tuned);
+    assert_eq!(browser.registers().0[1], "");
 }

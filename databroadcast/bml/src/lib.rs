@@ -12,4 +12,4 @@ pub use runtime::bindings::{
     Agent, MAKER_ID, MAKER_OUI, MODEL_ID, browser_name, browser_version_text, maker_id, maker_oui,
     model_id, user_agent,
 };
-pub use runtime::{Broadcast, Browser, Key, Request};
+pub use runtime::{Broadcast, Browser, Key, Request, Showing, Sleeper};

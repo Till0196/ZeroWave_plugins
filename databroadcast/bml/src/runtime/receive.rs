@@ -33,6 +33,7 @@ impl Browser {
             tables: Vec::new(),
             requests: Vec::new(),
             launch: None,
+            switch_to: None,
             fragment: None,
             locked: Vec::new(),
             event: None,
@@ -61,6 +62,7 @@ impl Browser {
             npt_components: std::collections::BTreeSet::new(),
             npt_referred: std::collections::BTreeSet::new(),
             timer_fired: std::collections::BTreeSet::new(),
+            sleeper: showing::Sleeping::default(),
         });
         bindings::install(&mut context);
         Self { context }
@@ -314,6 +316,11 @@ impl Browser {
 
     /// スクリプトが要求した次の文書があれば開く。handler の中では開かない（再帰で呼び出しが深くなる）。
     pub(super) fn finish(&mut self) {
+        if let Some(component) = self.host().switch_to.take() {
+            self.close();
+            self.host().entry = Some((component, 0));
+            self.try_start();
+        }
         for _ in 0..16 {
             let Some(next) = self.host().launch.take() else {
                 return;

@@ -13,6 +13,9 @@ mod load;
 pub mod profile;
 mod receive;
 pub mod script;
+mod showing;
+
+pub use showing::{Showing, Sleeper};
 
 use std::collections::BTreeMap;
 
@@ -135,8 +138,10 @@ pub(crate) struct Page {
     pub laid: Laid,
     pub dirty: bool,
     pub focus: Option<NodeId>,
-    /// 決定を押している要素と、離したことにする時刻（`:active`・`activeStyle`）。
-    pub pressed: Option<(NodeId, f64)>,
+    /// 決定（かアクセスキー）を押している要素（`:active`・`activeStyle`）。
+    pub pressed: Option<NodeId>,
+    /// 押しているキー。離すと keyup を起こす。
+    pub held: Option<Held>,
     pub input_value_at_focus: Option<String>,
     /// 文書が参照する画像の画素の大きさ。まだ届いていない画像は入れない（届いたら読む）。
     pub sizes: BTreeMap<String, (u32, u32)>,
@@ -177,6 +182,8 @@ pub(crate) struct Host {
     pub tables: Vec<table::Table>,
     pub requests: Vec<Request>,
     pub launch: Option<String>,
+    /// `epgTuneToComponent` で移る、いまのサービスのデータのコンポーネント。
+    pub switch_to: Option<u16>,
     pub fragment: Option<String>,
     /// ロックしたモジュール。`lockModuleOnMemory` は別のコンポーネントの文書へ移ると外れ、`Ex` は残る。
     pub locked: Vec<Lock>,
@@ -218,6 +225,7 @@ pub(crate) struct Host {
     /// `NPTReferred`・`TimerFired` を発生させた `beitem`。文書・`subscribe`・時刻を変えると消す。
     pub npt_referred: std::collections::BTreeSet<NodeId>,
     pub timer_fired: std::collections::BTreeSet<NodeId>,
+    pub sleeper: showing::Sleeping,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +236,15 @@ pub struct NptEvent {
     pub event_msg_id: u16,
     pub npt: u64,
     pub private_data: Vec<u8>,
+}
+
+/// 離したときの keyup（STD-B24 第二分冊 付属1 A1-5.4.2）。決定とアクセスキーは `:active` の要素へ
+/// 決定の符号で、ほかは離したときにフォーカスのある要素へそのキーの符号で。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub key: Key,
+    pub code: u32,
+    pub target: Option<NodeId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -276,6 +293,12 @@ pub(crate) fn leaving() -> JsError {
 }
 
 impl Host {
+    /// スクリプトが別の文書（`launchDocument`）か、データのコンポーネント（`epgTuneToComponent`）へ
+    /// 移ろうとしている。
+    pub(crate) fn leaving_page(&self) -> bool {
+        self.launch.is_some() || self.switch_to.is_some()
+    }
+
     pub fn is_locked(&self, component: u16, module: u16) -> bool {
         self.locked
             .iter()

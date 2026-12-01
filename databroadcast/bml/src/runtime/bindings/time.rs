@@ -102,14 +102,19 @@ pub(super) fn resume_timer(
     one_or_nan(id.is_finite() && host(context).pause_timer(id as u32, false))
 }
 
-/// ここで処理を止めると映像も音も止まる。スクリプトはそのまま続け、
-/// `Date` は待ち終わる時刻から進め、タイマーは待つ分だけ遅らせる（待っていた形に見せる）。
+/// 待てるなら（[`crate::runtime::Sleeper`]）、そのときの文書を見せてから本当に待つ。待てなければ
+/// スクリプトはそのまま続け、`Date` は待ち終わる時刻から進め、タイマーは待つ分だけ遅らせる。
 pub(super) fn sleep(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let interval = number(args.first(), context);
     if !interval.is_finite() || interval < 0.0 {
         return nan();
     }
     let host = host(context);
+    if let Some(mut sleeper) = host.sleeper.0.take() {
+        let slept = sleeper(&mut crate::runtime::Showing(host), interval as u32);
+        host.sleeper.0 = Some(sleeper);
+        return one_or_nan(slept);
+    }
     host.clock.hold_for(interval as i64);
     host.now_ms += interval;
     for timer in &mut host.timers {
