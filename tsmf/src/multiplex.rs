@@ -65,8 +65,9 @@ pub struct Multiplex {
 /// DMirakurun can hand a few frames and then plain transport packets.
 const LAPSED_AFTER: usize = 4 << 20;
 
-/// Held before deciding there is no frame. Larger would delay low-rate radio by seconds.
-const DECIDE_AFTER: usize = 64 * 1024;
+/// Held before deciding there is no frame: three frames, so at least two headers would have come.
+/// More would hold a low-rate stream (radio, the partial reception layer alone) for a second or longer.
+const DECIDE_AFTER: usize = 3 * (1 + SLOTS) * isdb::tsmf::PACKET;
 
 #[derive(Debug)]
 enum Reading {
