@@ -211,7 +211,7 @@ impl Browser {
                     .unwrap_or(usize::MAX);
                 let mut value = element.attribute("value").unwrap_or("").to_owned();
                 let changed = match key {
-                    Key::Digit(digit) if value.chars().count() < most => {
+                    Key::Digit(digit) if digit <= 9 && value.chars().count() < most => {
                         value.push(char::from(b'0' + digit));
                         true
                     }
@@ -622,5 +622,7 @@ fn takes(page: &Page, key: Key) -> bool {
         .map(|body| page.styles[body.0].used_key_list.as_slice())
         .unwrap_or_default();
     used.first().is_none_or(|first| first != "none")
-        && used.iter().any(|group| group == key.group())
+        && key
+            .group()
+            .is_some_and(|key| used.iter().any(|group| group == key))
 }

@@ -1289,7 +1289,8 @@ fn vk_of(key: Key) -> u16 {
         Key::Green => 404,
         Key::Yellow => 405,
         Key::Blue => 406,
-        Key::Digit(n) => 48 + u16::from(n.min(9)),
+        Key::Digit(n @ 0..=9) => 48 + u16::from(n),
+        Key::Digit(n) => 1000 + u16::from(n),
         Key::DataButton => 1001,
     }
 }

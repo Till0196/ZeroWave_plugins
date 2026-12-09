@@ -53,7 +53,7 @@ impl Key {
             Self::Down => 2,
             Self::Left => 3,
             Self::Right => 4,
-            Self::Digit(n) => 5 + u32::from(n.min(9)),
+            Self::Digit(n) => 5 + u32::from(n),
             Self::Enter => 18,
             Self::Back => 19,
             Self::Blue => 21,
@@ -64,13 +64,15 @@ impl Key {
         }
     }
 
-    fn group(self) -> &'static str {
-        match self {
+    fn group(self) -> Option<&'static str> {
+        Some(match self {
+            // C プロファイルの numeric-tuning は 0〜9 だけ（TR-B14 第三分冊 7.3）。
+            Self::Digit(10..) if profile::is_c() => return None,
             Self::Digit(_) => "numeric-tuning",
             // 色ボタンは data-button（STD-B24 第二分冊 (1/2) 表 5-12）。
             Self::Blue | Self::Red | Self::Green | Self::Yellow | Self::DataButton => "data-button",
             _ => "basic",
-        }
+        })
     }
 }
 
