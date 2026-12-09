@@ -67,12 +67,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyrender"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ead7ef659da41a3b57213b8600e3761ab8f92a009111e1178702ce8671d812fe"
+dependencies = [
+ "image_filters_types",
+ "kurbo",
+ "peniko",
+ "raw-window-handle",
+ "smallvec",
+]
+
+[[package]]
 name = "anyrender_svg"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d548104856232922435812de8ad889d44494c6d076ae06704f9bdd451edeea74"
 dependencies = [
- "anyrender",
+ "anyrender 0.15.1",
  "image",
  "kurbo",
  "peniko",
@@ -81,19 +94,19 @@ dependencies = [
 
 [[package]]
 name = "anyrender_vello_cpu"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d67fb8c73caa477541d7a52914bc534feca89d8c20f8a09c9ebe5d32646f8f7"
+checksum = "fd9b8ee302a2072fddb9c45ffc891e9acf1fae75dab4734c4a4b4f4cb4b6ff0f"
 dependencies = [
- "anyrender",
+ "anyrender 0.16.0",
  "bytemuck",
  "color",
  "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "glifo",
+ "glifo 0.6.0",
  "kurbo",
  "peniko",
- "vello_common",
- "vello_cpu",
+ "vello_common 0.5.0",
+ "vello_cpu 0.5.0",
 ]
 
 [[package]]
@@ -192,7 +205,7 @@ version = "0.3.0-beta.5"
 source = "git+https://github.com/Till0196/blitz?rev=dc8cd7604b23ff7acaaa54744c8de8d1f7a05991#dc8cd7604b23ff7acaaa54744c8de8d1f7a05991"
 dependencies = [
  "accesskit",
- "anyrender",
+ "anyrender 0.15.1",
  "app_units",
  "atomic_refcell",
  "bitflags",
@@ -251,7 +264,7 @@ name = "blitz-paint"
 version = "0.3.0-beta.5"
 source = "git+https://github.com/Till0196/blitz?rev=dc8cd7604b23ff7acaaa54744c8de8d1f7a05991#dc8cd7604b23ff7acaaa54744c8de8d1f7a05991"
 dependencies = [
- "anyrender",
+ "anyrender 0.15.1",
  "anyrender_svg",
  "blitz-dom",
  "blitz-traits",
@@ -939,7 +952,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.5",
 ]
 
 [[package]]
@@ -1162,6 +1175,15 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "etagere"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "482e9b9608874cd691324c61fcc7cc796cf3f7d309b4a6ba4291e240e158fc6f"
+dependencies = [
+ "euclid",
 ]
 
 [[package]]
@@ -1520,7 +1542,24 @@ dependencies = [
  "png",
  "skrifa 0.49.0",
  "smallvec",
- "vello_common",
+ "vello_common 0.4.0",
+]
+
+[[package]]
+name = "glifo"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f12d45bbb0eaf85805a439703c636124b4e70d7a5b5ca97affac0171189c603"
+dependencies = [
+ "bytemuck",
+ "foldhash",
+ "hashbrown 0.17.1",
+ "log",
+ "peniko",
+ "png",
+ "skrifa 0.50.0",
+ "smallvec",
+ "vello_common 0.5.0",
 ]
 
 [[package]]
@@ -3748,6 +3787,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "vello_common"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "174bb29766b3db7ed643b6355331752d1efc22c196f809120a963dd9d4ec0764"
+dependencies = [
+ "bytemuck",
+ "etagere",
+ "fearless_simd",
+ "fearless_simd_macros",
+ "guillotiere",
+ "log",
+ "peniko",
+ "png",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
 name = "vello_cpu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3756,10 +3813,24 @@ dependencies = [
  "bytemuck",
  "fearless_simd",
  "fearless_simd_macros",
- "glifo",
+ "glifo 0.5.0",
  "hashbrown 0.17.1",
  "png",
- "vello_common",
+ "vello_common 0.4.0",
+]
+
+[[package]]
+name = "vello_cpu"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
+dependencies = [
+ "bytemuck",
+ "fearless_simd",
+ "fearless_simd_macros",
+ "glifo 0.6.0",
+ "hashbrown 0.17.1",
+ "vello_common 0.5.0",
 ]
 
 [[package]]
@@ -4042,7 +4113,7 @@ dependencies = [
 name = "web"
 version = "0.1.0"
 dependencies = [
- "anyrender",
+ "anyrender 0.15.1",
  "anyrender_vello_cpu",
  "blitz-dom",
  "blitz-html",
@@ -4537,7 +4608,7 @@ source = "git+https://github.com/Till0196/ZeroWave#df84a6d08031681a5ec573449f8a3
 dependencies = [
  "bytemuck",
  "coax",
- "glifo",
+ "glifo 0.5.0",
  "memmap2",
  "parlance",
  "parley",
@@ -4546,7 +4617,7 @@ dependencies = [
  "serde_json",
  "skrifa 0.50.0",
  "tracing",
- "vello_cpu",
+ "vello_cpu 0.4.0",
  "wasmtime",
  "windows",
 ]
