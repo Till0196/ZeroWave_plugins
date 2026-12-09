@@ -120,7 +120,7 @@ pub fn parse_stylesheet(text: &str) -> Vec<Rule> {
     rules
 }
 
-/// `@media` の中は同じ規則として読み（TR-B14 の C プロファイル）、ほかの `@` は飛ばす。
+/// `tv`・`all` の `@media` の中は同じ規則として読み（TR-B14 の C プロファイル）、ほかの `@` は飛ばす。
 fn rules_into(parser: &mut Parser<'_>, rules: &mut Vec<Rule>) {
     loop {
         let start = parser.state();
@@ -130,17 +130,25 @@ fn rules_into(parser: &mut Parser<'_>, rules: &mut Vec<Rule>) {
         match token {
             Token::AtKeyword(name) => {
                 let media = name.eq_ignore_ascii_case("media");
-                // 見出し（`tv` など）は読まない。受像機は `tv` しか無い。
-                let _ = parser.parse_until_before(
-                    Delimiter::CurlyBracketBlock | Delimiter::Semicolon,
-                    |p| {
-                        while p.next().is_ok() {}
-                        Ok::<(), cssparser::ParseError<()>>(())
-                    },
-                );
+                // メディアタイプに `tv` か `all` があるときだけ中を読む
+                // （STD-B24 第二分冊 付属2 A2-4.4.3、TR-B14 第三分冊 7.8.3）。
+                let tv = parser
+                    .parse_until_before(Delimiter::CurlyBracketBlock | Delimiter::Semicolon, |p| {
+                        let mut tv = false;
+                        while let Ok(token) = p.next() {
+                            if let Token::Ident(kind) = token
+                                && (kind.eq_ignore_ascii_case("tv")
+                                    || kind.eq_ignore_ascii_case("all"))
+                            {
+                                tv = true;
+                            }
+                        }
+                        Ok::<bool, cssparser::ParseError<()>>(tv)
+                    })
+                    .unwrap_or(false);
                 if let Ok(Token::CurlyBracketBlock) = parser.next() {
                     let _ = parser.parse_nested_block(|p| {
-                        if media {
+                        if media && tv {
                             rules_into(p, rules);
                         } else {
                             while p.next().is_ok() {}
@@ -399,5 +407,42 @@ mod tests {
         let rules = parse_stylesheet("@import url(x.css); p:hover{color-index:1} div{left:1px}");
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].selectors[0].chain[0].tag.as_deref(), Some("div"));
+    }
+
+    fn tags(rules: &[Rule]) -> Vec<&str> {
+        rules
+            .iter()
+            .filter_map(|rule| rule.selectors[0].chain[0].tag.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn the_rules_of_a_tv_media_block_apply() {
+        assert_eq!(
+            tags(&parse_stylesheet("@media tv { p { left: 1px } }")),
+            ["p"]
+        );
+        assert_eq!(
+            tags(&parse_stylesheet("@media TV { p { left: 1px } }")),
+            ["p"]
+        );
+        assert_eq!(
+            tags(&parse_stylesheet("@media all { p { left: 1px } }")),
+            ["p"]
+        );
+    }
+
+    #[test]
+    fn a_media_block_without_tv_is_skipped_and_the_next_rule_still_applies() {
+        let rules = parse_stylesheet("@media print { p { left: 1px } } q { top: 2px }");
+        assert_eq!(tags(&rules), ["q"]);
+    }
+
+    #[test]
+    fn tv_among_several_media_types_is_enough() {
+        assert_eq!(
+            tags(&parse_stylesheet("@media print, tv { p { left: 1px } }")),
+            ["p"]
+        );
     }
 }
