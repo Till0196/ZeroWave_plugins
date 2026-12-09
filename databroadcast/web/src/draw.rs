@@ -384,7 +384,7 @@ impl Canvas {
                 self.scene.draw_glyphs(
                     font,
                     size,
-                    true,
+                    anyrender::GlyphPixelSnap::Hinted,
                     bytemuck::cast_slice(run.normalized_coords()),
                     embolden,
                     style,

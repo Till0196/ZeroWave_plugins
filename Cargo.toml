@@ -52,3 +52,10 @@ codegen-units = 256
 incremental = true
 debug = false
 strip = true
+
+# Blitz と同じ boa を使う（Parley 0.14 が求める ICU4X 2.4 に boa が対応するまで）。
+[patch.crates-io]
+boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+boa_ast = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+boa_parser = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+boa_interner = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
