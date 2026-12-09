@@ -7,8 +7,9 @@
 
 use std::fmt::Write as _;
 
-use naga::ShaderStage;
-use naga::valid::{Capabilities, ValidationFlags, Validator};
+use zwsdk::naga;
+use zwsdk::naga::ShaderStage;
+use zwsdk::naga::valid::{Capabilities, ValidationFlags, Validator};
 
 #[derive(Debug, Clone)]
 pub struct Bound {

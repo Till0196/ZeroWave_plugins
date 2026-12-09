@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use zwcore::output::video::shader::{Shape, frames_prelude};
+use zwsdk::naga;
 use zwsdk::video::{At, Device, Env, Format, Graph};
 
 fn env(at: At, input: [u32; 2], target: [u32; 2], chain: &str) -> Env {
