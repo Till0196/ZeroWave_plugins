@@ -73,6 +73,22 @@ fn back_is_the_x_accesskey_and_digits_are_no_accesskeys() {
 }
 
 #[test]
+fn ten_to_twelve_are_key_codes_fifteen_to_seventeen_and_type_nothing() {
+    let mut browser = a_page(
+        "",
+        &format!(
+            r#"<body style="used-key-list:basic numeric-tuning;"><input id="i" value="1" style="nav-index:0;{BOX}" onkeydown="L('k'+document.currentEvent.keyCode);"/></body>"#
+        ),
+    );
+    browser.key(Key::Digit(0));
+    browser.key(Key::Digit(10));
+    browser.key(Key::Digit(11));
+    browser.key(Key::Digit(12));
+    assert_eq!(log(&mut browser), "k5,k15,k16,k17,");
+    assert_eq!(value_of(&mut browser, "i").as_deref(), Some("10"));
+}
+
+#[test]
 fn back_deletes_a_character_in_an_input_instead_of_the_x_accesskey() {
     let mut browser = a_page(
         "",
