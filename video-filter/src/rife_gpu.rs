@@ -572,6 +572,7 @@ fn check(plan: &Plan, device: &Device, before: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zwsdk::naga;
 
     #[test]
     fn the_scale_is_read_from_the_settings() {
