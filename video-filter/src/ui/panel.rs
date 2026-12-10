@@ -73,6 +73,7 @@ pub(super) fn panel_page(ctx: &Ctx) -> Page {
             Node::Scroll {
                 nodes,
                 foot: Vec::new(),
+                follow: false,
             },
         ],
         ..Page::default()

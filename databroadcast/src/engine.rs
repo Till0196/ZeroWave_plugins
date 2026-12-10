@@ -333,6 +333,7 @@ impl Engine {
                 self.mmt.emt_seen.clear();
                 self.mmt.waited = None;
             }
+            Message::Paused(_) => {}
             Message::Retuned => {
                 // 選局したら閉じて前の局のリソースを全部捨てる。次は d（か自動起動）まで出さない。
                 self.browser.retune();

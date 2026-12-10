@@ -2065,7 +2065,7 @@ dependencies = [
 [[package]]
 name = "mediadecoder"
 version = "0.1.0"
-source = "git+https://github.com/Till0196/ZeroWave#577dcbc92605a307b7db56a5fc3bd8e03eea7fa0"
+source = "git+https://github.com/Till0196/ZeroWave#48ca028350c7ed096e38840525d038d0f8c77c52"
 dependencies = [
  "tracing",
 ]
@@ -4414,7 +4414,7 @@ dependencies = [
 [[package]]
 name = "zerowave-core"
 version = "0.1.0"
-source = "git+https://github.com/Till0196/ZeroWave#577dcbc92605a307b7db56a5fc3bd8e03eea7fa0"
+source = "git+https://github.com/Till0196/ZeroWave#48ca028350c7ed096e38840525d038d0f8c77c52"
 dependencies = [
  "isdb",
  "mediadecoder",
@@ -4499,7 +4499,7 @@ dependencies = [
 [[package]]
 name = "zwsdk"
 version = "0.1.0"
-source = "git+https://github.com/Till0196/ZeroWave#577dcbc92605a307b7db56a5fc3bd8e03eea7fa0"
+source = "git+https://github.com/Till0196/ZeroWave#48ca028350c7ed096e38840525d038d0f8c77c52"
 dependencies = [
  "aws-lc-rs",
  "bytemuck",
