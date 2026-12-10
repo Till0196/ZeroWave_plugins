@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use zwsdk::plug::host;
 use zwsdk::ui::{
-    Button, Cell, Chip, Column, Ctx, Event, FileOp, Inline, MenuItem, Node, Open, Page, PickFile,
-    Reply, Row, Tone,
+    Button, Cell, Chip, Column, Ctx, Event, FileOp, Inline, Input, MenuItem, Node, Open, Page,
+    PickFile, Reply, Row, Scroll, Tone,
 };
 use zwsdk::video::At;
 
@@ -104,12 +104,7 @@ fn choice(id: &str, options: Vec<(String, String)>, value: &str, width: f32) -> 
 }
 
 fn input(id: &str, value: &str, width: f32) -> Inline {
-    Inline::Input {
-        id: id.to_owned(),
-        value: value.to_owned(),
-        width,
-        hint: String::new(),
-    }
+    Inline::Input(Input::new(id, value).width(width))
 }
 
 fn toggle(id: &str, label: &str, on: bool, indent: u8, enabled: bool) -> Node {

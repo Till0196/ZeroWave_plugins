@@ -17,15 +17,15 @@ thread_local! {
     static OFFSET_MS: Cell<i64> = const { Cell::new(0) };
 }
 
-pub fn set_clock(unix_seconds: i64) {
-    OFFSET_MS.with(|offset| offset.set(unix_seconds * 1000 - machine_millis()));
+pub fn set_clock(unix_ms: i64) {
+    OFFSET_MS.with(|offset| offset.set(unix_ms - machine_millis()));
 }
 
 pub fn clear_clock() {
     OFFSET_MS.with(|offset| offset.set(0));
 }
 
-fn machine_millis() -> i64 {
+pub(crate) fn machine_millis() -> i64 {
     zwsdk::plug::host::unix_ms() as i64
 }
 
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn the_clock_follows_the_broadcast() {
-        set_clock(1_000_000);
+        set_clock(1_000_000_000);
         assert!((now_millis() - 1_000_000_000.0).abs() < 1_000.0);
         clear_clock();
         assert!((now_millis() - machine_millis() as f64).abs() < 1_000.0);

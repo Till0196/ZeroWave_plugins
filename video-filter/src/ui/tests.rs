@@ -11,10 +11,7 @@ fn the_window_saves_only_on_ok() {
     let ctx = Ctx::default();
     let page = <Menu as zwsdk::plug::Ui>::page(&mut menu, "main", &ctx);
     assert_eq!(page.status, "変更はありません");
-    let event = |id: &str| Event {
-        id: id.to_owned(),
-        value: String::new(),
-    };
+    let event = |id: &str| Event::new(id, "");
     <Menu as zwsdk::plug::Ui>::event(&mut menu, "main", &ctx, &event("new"));
     assert!(load().presets.is_empty(), "まだ書かない");
     let page = <Menu as zwsdk::plug::Ui>::page(&mut menu, "main", &ctx);
@@ -33,7 +30,7 @@ fn the_panel_switches_presets() {
         Node::Line { label, .. } => label.clone(),
         _ => String::new(),
     };
-    let [chooser, Node::Scroll { nodes, .. }] = page.nodes.as_slice() else {
+    let [chooser, Node::Scroll(Scroll { nodes, .. })] = page.nodes.as_slice() else {
         panic!("{:?}", page.nodes);
     };
     assert_eq!(label(chooser), "プリセット");
@@ -48,10 +45,7 @@ fn the_panel_switches_presets() {
                 && chips.last().is_some_and(|c| c.id == "none")),
         "{items:?}"
     );
-    let event = |id: &str, value: &str| Event {
-        id: id.to_owned(),
-        value: value.to_owned(),
-    };
+    let event = |id: &str, value: &str| Event::new(id, value);
     let reply = <Menu as zwsdk::plug::Ui>::event(&mut menu, "filter", &ctx, &event("settings", ""));
     assert_eq!(reply.open.as_deref(), Some("main"));
     <Menu as zwsdk::plug::Ui>::event(&mut menu, "filter", &ctx, &event("preset", "none"));

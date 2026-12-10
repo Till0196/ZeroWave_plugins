@@ -113,14 +113,7 @@ mod tests {
     fn the_switch_chooses_which_keys_are_shown() {
         let mut settings = Settings::new();
         assert_eq!(settings.keys(), TS);
-        settings.event(
-            "main",
-            &Ctx::default(),
-            &Event {
-                id: String::from("kind"),
-                value: String::from("tlv"),
-            },
-        );
+        settings.event("main", &Ctx::default(), &Event::new("kind", "tlv"));
         assert_eq!(settings.keys(), TLV);
         let page = settings.page("main", &Ctx::default());
         assert!(page.confirm);

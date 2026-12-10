@@ -68,14 +68,7 @@ pub(super) fn panel_page(ctx: &Ctx) -> Page {
     // パネルを低くしてもプリセットの切り替えは上に残し、その下だけをスクロールする。
     Page {
         title: String::from("映像フィルター"),
-        nodes: vec![
-            chooser,
-            Node::Scroll {
-                nodes,
-                foot: Vec::new(),
-                follow: false,
-            },
-        ],
+        nodes: vec![chooser, Node::Scroll(Scroll::new(nodes))],
         ..Page::default()
     }
 }

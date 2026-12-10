@@ -320,8 +320,8 @@ fn the_stream_clock_is_seen_through_date_mode_one() {
         "startup.bml",
         r#"<bml><head><script><![CDATA[ function onInit(){ browser.setCurrentDateMode(1); var s = new Date(); browser.setCurrentDateMode(0); var d = browser.subDate(s, new Date(), 0); document.getElementById("p").firstChild.data = (d > 29000 && d < 31000) + "|" + (browser.subDate(s, new Date(), 2) == 0); } ]]></script></head><body onload="onInit();"><p id="p" style="left:10px;top:10px;width:900px;height:30px;font-size:16px;">x</p></body></bml>"#,
     )]);
-    let now = crate::runtime::clock::BmlClock::machine_millis() / 1000;
-    browser.set_clock(now + 30);
+    let now = crate::runtime::clock::BmlClock::machine_millis();
+    browser.set_clock(now + 30_000);
     browser.eval("onInit();");
     let laid = browser.laid();
     let text = laid.items.iter().find_map(|item| match item {
@@ -337,9 +337,9 @@ fn a_recording_played_back_shows_its_own_time_as_now() {
         "startup.bml",
         r#"<bml><head><script><![CDATA[ function onInit(){ browser.setCurrentDateMode(1); var s = new Date(); browser.setCurrentDateMode(0); var d = browser.subDate(s, new Date(), 0); document.getElementById("p").firstChild.data = String(d > -1000 && d < 1000); } ]]></script></head><body onload="onInit();"><p id="p" style="left:10px;top:10px;width:900px;height:30px;font-size:16px;">x</p></body></bml>"#,
     )]);
-    let now = crate::runtime::clock::BmlClock::machine_millis() / 1000;
+    let now = crate::runtime::clock::BmlClock::machine_millis();
     browser.set_clock_as_now(true);
-    browser.set_clock(now - 3 * 3600);
+    browser.set_clock(now - 3 * 3_600_000);
     browser.eval("onInit();");
     let laid = browser.laid();
     let text = laid.items.iter().find_map(|item| match item {

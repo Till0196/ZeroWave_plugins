@@ -213,11 +213,11 @@ fn an_orig_absolute_timer_follows_the_broadcast_clock() {
         "<body/>",
     );
     // 2000-01-01 00:00:00 JST
-    browser.set_clock(946_652_400);
+    browser.set_clock(946_652_400_000);
     browser.eval("document.getElementById('o').subscribe = true;");
     browser.tick(0.0);
     assert_eq!(log(&mut browser), "");
-    browser.set_clock(946_652_400 + 20);
+    browser.set_clock(946_652_420_000);
     browser.tick(100.0);
     assert_eq!(log(&mut browser), "o,");
 }

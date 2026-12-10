@@ -342,7 +342,7 @@ impl App {
     }
 
     fn fire_audio_ended(&mut self) -> bool {
-        let now = crate::api::date::now_millis() as u64;
+        let now = crate::api::date::machine_millis() as u64;
         let done: Vec<blitz_dom::NodeId> = self
             .document
             .inner()

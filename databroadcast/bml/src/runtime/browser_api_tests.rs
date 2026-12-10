@@ -318,7 +318,7 @@ fn the_present_and_following_events_have_their_times() {
 fn is_being_broadcast_goes_by_the_clock() {
     let mut browser = a_browser_with_two_events();
     browser.set_clock_as_now(true);
-    browser.set_clock(946_658_000);
+    browser.set_clock(946_658_000_000);
     assert_eq!(
         run(
             &mut browser,

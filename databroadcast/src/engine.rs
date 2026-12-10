@@ -70,8 +70,23 @@ struct Mmt {
     waited: Option<String>,
 }
 
+/// 放送の時刻と、それが進む速さ（[`Message::Clock`]）。
+#[derive(Debug, Clone, Copy)]
+struct StreamClock {
+    unix_ms: f64,
+    heard_ms: f64,
+    rate: f64,
+}
+
+impl StreamClock {
+    fn at(&self, now_ms: f64) -> i64 {
+        (self.unix_ms + (now_ms - self.heard_ms) * self.rate) as i64
+    }
+}
+
 pub struct Engine {
     browser: bml::Browser,
+    clock: Option<StreamClock>,
     zipcode: String,
     cas_id: String,
     streams: Vec<DataStream>,
@@ -192,6 +207,7 @@ impl Engine {
             zipcode: zipcode(),
             cas_id: cas_id(),
             browser,
+            clock: None,
             streams: Vec::new(),
             carousels: BTreeMap::new(),
             paint,
@@ -289,10 +305,18 @@ impl Engine {
                     self.browser.key_up(bml_key(key));
                 }
             }
-            Message::Clock { unix, recorded } => {
+            Message::Clock {
+                unix,
+                recorded,
+                rate,
+            } => {
                 self.browser.set_clock_as_now(recorded);
-                self.browser.set_clock(unix);
-                web::api::date::set_clock(unix);
+                self.clock = Some(StreamClock {
+                    unix_ms: unix as f64 * 1000.0,
+                    heard_ms: now_ms(),
+                    rate,
+                });
+                self.set_clock();
             }
             Message::Area { width, height } => {
                 if self.area != (width, height) && width > 0 && height > 0 {
@@ -333,11 +357,11 @@ impl Engine {
                 self.mmt.emt_seen.clear();
                 self.mmt.waited = None;
             }
-            Message::Paused(_) => {}
             Message::Retuned => {
                 // 選局したら閉じて前の局のリソースを全部捨てる。次は d（か自動起動）まで出さない。
                 self.browser.retune();
                 self.broadcast = Default::default();
+                self.clock = None;
                 web::api::date::clear_clock();
                 self.streams.clear();
                 self.carousels.clear();
@@ -354,6 +378,7 @@ impl Engine {
                 self.frame = None;
                 self.frame_changed = true;
             }
+            _ => {}
         }
         self.say();
     }
@@ -662,6 +687,14 @@ impl Engine {
         }
     }
 
+    fn set_clock(&mut self) {
+        if let Some(clock) = self.clock {
+            let unix_ms = clock.at(now_ms());
+            self.browser.set_clock(unix_ms);
+            web::api::date::set_clock(unix_ms);
+        }
+    }
+
     pub fn tick(&mut self) -> Ticked {
         self.share_place();
         let zipcode = zipcode();
@@ -682,6 +715,11 @@ impl Engine {
                 "ネットワーク接続: {}",
                 if has { "あり" } else { "なし" }
             ));
+        }
+        // スクリプトの中では `Date` を PC の速さで進める（`Date` を見て待つ文書が終わらなくなる）。
+        // 等速でなければ、その分のずれをここで直す。
+        if self.clock.is_some_and(|clock| clock.rate != 1.0) {
+            self.set_clock();
         }
         let now = now_ms() - self.began_ms;
         self.browser.tick(now);
@@ -1299,6 +1337,21 @@ fn vk_of(key: Key) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_runs_at_the_speed_of_playback() {
+        let at = |rate| {
+            StreamClock {
+                unix_ms: 1_000_000.0,
+                heard_ms: 500.0,
+                rate,
+            }
+            .at(2_500.0)
+        };
+        assert_eq!(at(1.0), 1_002_000);
+        assert_eq!(at(0.0), 1_000_000);
+        assert_eq!(at(2.0), 1_004_000);
+    }
 
     #[test]
     fn apps_are_drawn_no_larger_than_full_hd_unless_the_page_is() {

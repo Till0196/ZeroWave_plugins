@@ -466,8 +466,8 @@ impl Menu {
                 }],
             ),
             // 追加のボタンと種類の絞り込みは上に止めて、表だけをスクロールする。
-            Node::Scroll {
-                nodes: vec![Node::Table {
+            Node::Scroll(
+                Scroll::new(vec![Node::Table {
                     id: String::from("shaders"),
                     columns: vec![
                         Column::new("名前", 0.0),
@@ -477,14 +477,13 @@ impl Menu {
                     ],
                     rows,
                     empty: String::from("シェーダーがありません"),
-                }],
-                follow: false,
-                foot: if self.error.is_empty() {
+                }])
+                .foot(if self.error.is_empty() {
                     Vec::new()
                 } else {
                     vec![note(self.error.clone(), Tone::Bad)]
-                },
-            },
+                }),
+            ),
         ]
     }
 }
