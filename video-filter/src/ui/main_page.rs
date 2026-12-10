@@ -478,6 +478,7 @@ impl Menu {
                     rows,
                     empty: String::from("シェーダーがありません"),
                 }],
+                follow: false,
                 foot: if self.error.is_empty() {
                     Vec::new()
                 } else {
