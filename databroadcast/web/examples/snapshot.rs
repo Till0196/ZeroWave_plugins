@@ -65,8 +65,11 @@ fn main() {
             }
         });
     }
-    if let Some(seconds) = std::env::var("ZW_CLOCK").ok().and_then(|s| s.parse().ok()) {
-        web::api::date::set_clock(seconds);
+    if let Some(seconds) = std::env::var("ZW_CLOCK")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+    {
+        web::api::date::set_clock(seconds * 1000);
     }
     let began = Instant::now();
     let faces = web::fonts::Faces::find();

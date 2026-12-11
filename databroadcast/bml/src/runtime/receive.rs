@@ -68,10 +68,9 @@ impl Browser {
         Self { context }
     }
 
-    pub fn set_clock(&mut self, unix_seconds: i64) {
+    pub fn set_clock(&mut self, unix_ms: i64) {
         let host = self.host();
-        host.stream_offset_ms =
-            Some(unix_seconds * 1000 - crate::runtime::clock::BmlClock::machine_millis());
+        host.stream_offset_ms = Some(unix_ms - crate::runtime::clock::BmlClock::machine_millis());
         host.apply_date_mode();
     }
 

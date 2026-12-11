@@ -395,6 +395,7 @@ fn main() {
                 &zwsdk::layer::Message::Clock {
                     unix,
                     recorded: false,
+                    rate: 1.0,
                 },
                 &[],
             )

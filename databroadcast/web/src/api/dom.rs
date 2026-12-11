@@ -677,7 +677,7 @@ fn play(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValu
     } else if !src.is_empty()
         && let Some(bytes) = fetch_audio(&src, context)
     {
-        let until = super::date::now_millis() as u64 + aiff_duration_ms(&bytes).unwrap_or(0);
+        let until = super::date::machine_millis() as u64 + aiff_duration_ms(&bytes).unwrap_or(0);
         if let Some(set) = get(&element, "setAttribute", context).as_callable() {
             let _ = set.call(this, &[js(PLAYING_UNTIL), js(&until.to_string())], context);
         }
