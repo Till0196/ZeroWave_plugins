@@ -182,14 +182,14 @@ fn style_object(this: &JsValue, context: &mut Context, mode: u8) -> JsResult<JsV
     let Some(id) = node_of(this, context) else {
         return Ok(JsValue::undefined());
     };
+    let mut object = instance(context, id, |made| &mut made.style, style_prototype);
+    object.property(js_string!("__m"), JsValue::from(mode), Attribute::all());
+    Ok(object.build().into())
+}
+
+fn style_prototype(context: &mut Context) -> JsObject {
     let mut object = ObjectInitializer::new(context);
     mark_host(&mut object);
-    object.property(
-        js_string!("__n"),
-        JsValue::from(id.0 as f64),
-        Attribute::all(),
-    );
-    object.property(js_string!("__m"), JsValue::from(mode), Attribute::all());
     for (js_name, css_name) in STYLE_NAMES {
         let captured = JsString::from(*css_name);
         let get = FunctionObjectBuilder::new(
@@ -222,7 +222,7 @@ fn style_object(this: &JsValue, context: &mut Context, mode: u8) -> JsResult<JsV
         js_string!("setProperty"),
         2,
     );
-    Ok(object.build().into())
+    object.build()
 }
 
 fn style_property_get(this: &JsValue, name: &JsString, context: &mut Context) -> JsResult<JsValue> {
@@ -269,18 +269,8 @@ fn style_property_get(this: &JsValue, name: &JsString, context: &mut Context) ->
             return Ok(js(&inline.value.to_css()));
         }
     }
-    if page.dirty {
-        page.styles = crate::document::style::compute_with(
-            &page.document,
-            &page.sheets,
-            &crate::document::style::Scripted {
-                normal: Some(&page.overrides),
-                focus: Some(&page.focus_overrides),
-                active: Some(&page.active_overrides),
-                focused: page.focus,
-                pressed: page.pressed,
-            },
-        );
+    if page.styles_stale {
+        page.restyle();
     }
     let value = page
         .styles
@@ -313,7 +303,7 @@ fn style_property_set(
         let list = map.entry(id).or_default();
         list.retain(|d| d.name != name);
         list.extend(parsed);
-        page.dirty = true;
+        page.touch();
     }
     Ok(JsValue::undefined())
 }

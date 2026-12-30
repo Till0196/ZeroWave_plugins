@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bml::document::html::Html;
 use mpegts::dsmcc::{Brought, Carousel};
 use zwsdk::layer::{
     ApplicationService, Broadcast, CaptionStream, Config, DataStream, Event, Frame, Key, Message,
@@ -93,7 +94,7 @@ pub struct Engine {
     carousels: BTreeMap<u16, Carousel>,
     /// `browser.sleep` が待つ前に文書を描くときも使う。
     paint: Rc<RefCell<BmlPaint>>,
-    bml_markup: Option<String>,
+    bml_html: Option<Rc<Html>>,
     area: (u32, u32),
     popup: Option<(u32, u32)>,
     bml_scale: f64,
@@ -178,14 +179,22 @@ impl Engine {
             area: (1920, 1080),
             c_profile: false,
             presented: false,
+            slept: None,
         }));
         let shared = Rc::clone(&paint);
         browser.set_sleeper(Box::new(move |showing, ms| {
             if let Ok(mut paint) = shared.try_borrow_mut()
                 && let Some(page) = bml_page(showing, paint.area)
             {
-                let (drawn, _) = draw_page(page, showing, &mut paint);
-                paint.presented = zwsdk::plug::host::present(&Some(drawn));
+                let same = paint.slept.as_ref().is_some_and(|(html, waiting)| {
+                    Rc::ptr_eq(html, &page.html) && *waiting == page.waiting
+                });
+                if !same {
+                    let slept = (Rc::clone(&page.html), page.waiting);
+                    let (drawn, _) = draw_page(page, showing, &mut paint);
+                    paint.presented = zwsdk::plug::host::present(&Some(drawn));
+                    paint.slept = paint.presented.then_some(slept);
+                }
             }
             zwsdk::plug::host::sleep(ms)
         }));
@@ -211,7 +220,7 @@ impl Engine {
             streams: Vec::new(),
             carousels: BTreeMap::new(),
             paint,
-            bml_markup: None,
+            bml_html: None,
             area: (1920, 1080),
             popup: None,
             bml_scale: 0.0,
@@ -343,7 +352,7 @@ impl Engine {
             Message::Popup(area) => {
                 if self.popup.is_some() && area.is_none() && self.c_profile() {
                     self.browser.set_wanted(false);
-                    self.bml_markup = None;
+                    self.bml_html = None;
                 }
                 self.popup = area;
             }
@@ -366,7 +375,7 @@ impl Engine {
                 self.streams.clear();
                 self.carousels.clear();
                 self.paint.borrow_mut().pngs.clear();
-                self.bml_markup = None;
+                self.bml_html = None;
                 self.mmt.app = None;
                 self.mmt.entry = None;
                 self.mmt.hybridcast = false;
@@ -432,7 +441,7 @@ impl Engine {
         if entry_was != entry_now {
             self.browser.close();
             self.paint.borrow_mut().pngs.clear();
-            self.bml_markup = None;
+            self.bml_html = None;
             if let Some(tag) = entry_now {
                 self.browser.set_entry(tag, 0);
             }
@@ -529,8 +538,14 @@ impl Engine {
                 };
                 let files = isdb::bxml::files(described.content_type.as_deref(), &data);
                 self.browser.arrived(tag, module.id, module.version, files);
-                // 画像やテーブルは後から揃うので、同じスナップショットでも再レンダリングする。
-                self.bml_markup = None;
+                // 画像は後から揃うので、使っている物が届いたら同じスナップショットでも再レンダリングする。
+                if self
+                    .bml_html
+                    .as_ref()
+                    .is_some_and(|html| self.browser.showing().uses_module(html, tag, module.id))
+                {
+                    self.bml_html = None;
+                }
             }
             Some(Brought::Stream(section)) => {
                 // 汎用イベントメッセージ。運用される time_mode は即時と NPT だけ（TR-B14 3-2-46）。
@@ -802,7 +817,7 @@ impl Engine {
                         self.mmt.app = Some(app);
                         self.mmt.blank = true;
                         self.mmt.dirty = true;
-                        self.bml_markup = None;
+                        self.bml_html = None;
                     }
                     None => {
                         self.log(format!("開けない {entry}"));
@@ -915,7 +930,7 @@ impl Engine {
                     });
                     // データ放送は終えてから通信のアプリを起動する（戻るときは `quit_app` が起動し直す）。
                     self.browser.set_wanted(false);
-                    self.bml_markup = None;
+                    self.bml_html = None;
                 }
             }
         }
@@ -963,7 +978,7 @@ impl Engine {
         }
         self.mmt.dirty = true;
         // 次のスナップショットは作り直す（でないと通信のアプリの画像が残る）。
-        self.bml_markup = None;
+        self.bml_html = None;
     }
 
     fn compose(&mut self) -> bool {
@@ -1036,21 +1051,38 @@ impl Engine {
         if !self.browser.is_open() {
             if self.frame.is_some() {
                 self.frame = None;
-                self.bml_markup = None;
+                self.bml_html = None;
                 self.frame_changed = true;
                 return true;
             }
             return false;
         }
         self.share_place();
+        // `browser.sleep` が出した絵は覚えていないので、次は必ず描く。
+        let presented = {
+            let mut paint = self.paint.borrow_mut();
+            paint.slept = None;
+            std::mem::take(&mut paint.presented)
+        };
+        let mut showing = self.browser.showing();
+        if !presented
+            && showing.invisible()
+            && self.frame.as_ref().is_some_and(|(frame, _)| {
+                frame.invisible
+                    && frame.waiting == showing.waiting()
+                    && frame.keys == showing.used_keys()
+            })
+        {
+            return false;
+        }
         let area = self.area_for_page();
         let Some(page) = bml_page(&mut self.browser.showing(), area) else {
             return false;
         };
-        // `browser.sleep` が出した絵は覚えていないので、次は必ず描く。
-        let presented = std::mem::take(&mut self.paint.borrow_mut().presented);
         if !presented
-            && self.bml_markup.as_deref() == Some(page.html.markup.as_str())
+            && self.bml_html.as_ref().is_some_and(|drawn| {
+                Rc::ptr_eq(drawn, &page.html) || drawn.markup == page.html.markup
+            })
             && self.bml_scale == page.scale
             && self.bml_keys == page.keys
             && self
@@ -1071,7 +1103,7 @@ impl Engine {
         self.bml_painted_ms = began;
         self.bml_scale = page.scale;
         self.bml_keys = page.keys.clone();
-        self.bml_markup = Some(page.html.markup.clone());
+        self.bml_html = Some(Rc::clone(&page.html));
         let scale = page.scale;
         let paint = Rc::clone(&self.paint);
         let (drawn, took) = draw_page(page, &mut self.browser.showing(), &mut paint.borrow_mut());
@@ -1199,10 +1231,12 @@ struct BmlPaint {
     c_profile: bool,
     /// `browser.sleep` が絵を出した。
     presented: bool,
+    /// `browser.sleep` が最後に出した文書。待つたびに同じ絵を描かない。
+    slept: Option<(Rc<Html>, bool)>,
 }
 
 struct BmlPage {
-    html: bml::document::html::Html,
+    html: Rc<Html>,
     scale: f64,
     keys: Vec<String>,
     invisible: bool,

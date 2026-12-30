@@ -222,6 +222,14 @@ impl Browser {
         self.stop_media_if_over(now_ms);
         self.advance_marquees(now_ms);
         self.advance_animations(now_ms);
+        let host = self
+            .context
+            .host_defined_mut()
+            .get_mut::<Host>()
+            .expect("the host is in the context");
+        if let Some(page) = &host.page {
+            self.scripts.prepare_next(&page.name, &host.resources);
+        }
     }
 
     fn advance_animations(&mut self, now_ms: f64) {
@@ -229,6 +237,10 @@ impl Browser {
         let Some(page) = &mut host.page else {
             return;
         };
+        let changes = host.resources.changes();
+        if page.without_animations == Some(changes) {
+            return;
+        }
         let base = page.name.clone();
         let objects: Vec<(NodeId, String)> = page
             .document
@@ -271,7 +283,10 @@ impl Browser {
         }
         page.animations.retain(|id, _| seen.contains(id));
         if changed {
-            page.dirty = true;
+            page.touch();
+        }
+        if seen.is_empty() {
+            page.without_animations = Some(changes);
         }
     }
 
@@ -346,7 +361,7 @@ impl Browser {
             changed = true;
         }
         if changed {
-            page.dirty = true;
+            page.touch();
         }
     }
 

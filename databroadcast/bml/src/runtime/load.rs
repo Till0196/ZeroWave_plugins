@@ -3,8 +3,6 @@
 
 //! 文書を開いて実行する：読み込み、スクリプト、実行したあとの片付け、レイアウトのやり直し。
 
-use boa_engine::Source;
-
 use crate::document::css;
 use crate::document::dom;
 use crate::document::style;
@@ -74,24 +72,21 @@ impl Browser {
                 .ok_or_else(|| Missing::NotYet(located.path()))?;
             (located.path(), file.body.clone())
         };
-        {
-            let source = text::decode(&bytes);
-            let document = dom::parse(&source);
-            let wanted: Vec<String> = document
-                .elements()
-                .filter_map(|id| document.element(id))
-                .filter_map(|element| match element.name.as_str() {
-                    "script" => element.attribute("src"),
-                    "link" => element.attribute("href"),
-                    _ => None,
-                })
-                .map(str::to_owned)
-                .collect();
-            for src in wanted {
-                if self.host().resources.get(&base, &src).is_none() {
-                    let path = Resources::locate(&base, &src).map_or(src, |located| located.path());
-                    return Err(Missing::NotYet(path));
-                }
+        let document = dom::parse(&text::decode(&bytes));
+        let wanted: Vec<String> = document
+            .elements()
+            .filter_map(|id| document.element(id))
+            .filter_map(|element| match element.name.as_str() {
+                "script" => element.attribute("src"),
+                "link" => element.attribute("href"),
+                _ => None,
+            })
+            .map(str::to_owned)
+            .collect();
+        for src in wanted {
+            if self.host().resources.get(&base, &src).is_none() {
+                let path = Resources::locate(&base, &src).map_or(src, |located| located.path());
+                return Err(Missing::NotYet(path));
             }
         }
         self.host().waiting = None;
@@ -118,8 +113,6 @@ impl Browser {
             self.host().event = None;
             self.host().launch = None;
         }
-        let source = text::decode(&bytes);
-        let document = dom::parse(&source);
         let mut sheets = Vec::new();
         let mut scripts: Vec<String> = Vec::new();
         for id in document.elements() {
@@ -188,6 +181,10 @@ impl Browser {
                 clut: Clut::default(),
                 laid: Laid::default(),
                 dirty: true,
+                styles_stale: true,
+                shown: None,
+                measured: None,
+                without_animations: None,
                 focus: None,
                 pressed: None,
                 held: None,
@@ -223,6 +220,7 @@ impl Browser {
             host.move_focus(first);
             host.holding = true;
         }
+        self.scripts.forget_parsed();
         bindings::reset_globals(&mut self.context);
         let mut left = false;
         for script in scripts {
@@ -321,16 +319,17 @@ impl Browser {
     }
 
     pub(super) fn run_script(&mut self, source: &str) -> bool {
-        let source = crate::runtime::script::rewrite_declaring(source);
+        let written = source;
+        let source = self.scripts.rewritten(written);
         if source.len() > 200 {
             // エラーの箇所を探すための記録。ページを開き直すまでたまるので、新しい物だけを残す。
             let sources = &mut self.host().sources;
             if sources.len() >= 64 {
                 sources.remove(0);
             }
-            sources.push(source.clone());
+            sources.push(source.to_string());
         }
-        match self.context.eval(Source::from_bytes(&source)) {
+        match self.scripts.eval(written, &source, &mut self.context) {
             Ok(_) => {}
             Err(error) => {
                 if !is_leaving(&error) {
@@ -476,7 +475,16 @@ impl Browser {
 }
 
 impl Page {
+    pub(crate) fn touch(&mut self) {
+        self.dirty = true;
+        self.styles_stale = true;
+        self.shown = None;
+        self.measured = None;
+        self.without_animations = None;
+    }
+
     pub(crate) fn restyle(&mut self) {
+        self.styles_stale = false;
         self.styles = style::compute_with(
             &self.document,
             &self.sheets,

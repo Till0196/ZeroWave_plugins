@@ -63,9 +63,13 @@ impl Browser {
             npt_referred: std::collections::BTreeSet::new(),
             timer_fired: std::collections::BTreeSet::new(),
             sleeper: showing::Sleeping::default(),
+            prototypes: bindings::Prototypes::default(),
         });
         bindings::install(&mut context);
-        Self { context }
+        Self {
+            context,
+            scripts: scripts::Scripts::default(),
+        }
     }
 
     pub fn set_clock(&mut self, unix_ms: i64) {

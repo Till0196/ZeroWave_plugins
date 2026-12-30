@@ -35,7 +35,7 @@ pub(super) fn load_drcs(_: &JsValue, args: &[JsValue], context: &mut Context) ->
     let glyphs = crate::media::drcs::parse(&file.body);
     if let Some(page) = &mut host.page {
         page.drcs.extend(glyphs);
-        page.dirty = true;
+        page.touch();
     }
     Ok(JsValue::from(1))
 }
@@ -43,7 +43,7 @@ pub(super) fn load_drcs(_: &JsValue, args: &[JsValue], context: &mut Context) ->
 pub(super) fn unload_drcs(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     if let Some(page) = &mut host(context).page {
         page.drcs.clear();
-        page.dirty = true;
+        page.touch();
     }
     Ok(JsValue::from(1))
 }

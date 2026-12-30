@@ -265,7 +265,10 @@ fn a_sleep_shows_the_document_as_it_is_and_then_waits() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let saw = Rc::clone(&seen);
     browser.set_sleeper(Box::new(move |showing, ms| {
-        let markup = showing.html().map(|html| html.markup).unwrap_or_default();
+        let markup = showing
+            .html()
+            .map(|html| html.markup.clone())
+            .unwrap_or_default();
         saw.borrow_mut()
             .push((ms, markup.contains("before"), markup.contains("after")));
         true

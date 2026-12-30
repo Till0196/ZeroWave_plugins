@@ -103,22 +103,66 @@ pub(crate) fn paint(doc: &mut BaseDocument, size: (u32, u32), scale: f64) -> (Ve
         w,
         h,
     );
-    if video_rect(doc).is_none() {
+    let Some(video) = video_rect(doc) else {
         return (over_black, w, h);
-    }
+    };
     let second = std::time::Instant::now();
-    HOLE.with(|h| h.set(255));
-    let over_white = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| paint_scene(scene, doc, scale, w, h, 0, 0),
-        w,
-        h,
-    );
-    // 黒の上 A = α·c、白の上 B = α·c + (1−α)·255 から α = 1 − (B − A)/255、c = A/α。
-    for (a, b) in over_black
+    // 二枚が違うのは映像の所だけ。縁は画素の途中に来るので一画素広く見る。
+    let within = |from: f32, length: f32, most: u32| {
+        let start = (f64::from(from) * scale).floor() - 1.0;
+        let end = (f64::from(from + length) * scale).ceil() + 1.0;
+        let start = start.clamp(0.0, f64::from(most)) as usize;
+        start..(end.clamp(0.0, f64::from(most)) as usize).max(start)
+    };
+    let columns = within(video.x, video.w, w);
+    let rows = within(video.y, video.h, h);
+    if !columns.is_empty() && !rows.is_empty() {
+        HOLE.with(|h| h.set(255));
+        let over_white = render_to_buffer::<VelloCpuImageRenderer, _>(
+            |scene| paint_scene(scene, doc, scale, w, h, 0, 0),
+            columns.end as u32,
+            rows.end as u32,
+        );
+        for (black, white) in over_black
+            .chunks_exact_mut(w as usize * 4)
+            .zip(over_white.chunks_exact(columns.end * 4))
+            .skip(rows.start)
+        {
+            uncover(
+                &mut black[columns.start * 4..columns.end * 4],
+                &white[columns.start * 4..],
+            );
+        }
+    }
+    SECOND_MS.with(|s| s.set(second.elapsed().as_secs_f64() * 1000.0));
+    (over_black, w, h)
+}
+
+/// 黒の上 A = α·c、白の上 B = α·c + (1−α)·255 から α = 1 − (B − A)/255、c = A/α。
+fn uncover(black: &mut [u8], white: &[u8]) {
+    const BLACK: u128 = 0xff00_0000_ff00_0000_ff00_0000_ff00_0000;
+    let (blacks, last_black) = black.as_chunks_mut::<16>();
+    let (whites, last_white) = white.as_chunks::<16>();
+    for (four, over_white) in blacks.iter_mut().zip(whites) {
+        let (a, b) = (u128::from_le_bytes(*four), u128::from_le_bytes(*over_white));
+        if a == b {
+            continue;
+        }
+        if a == BLACK && b == u128::MAX {
+            *four = [0; 16];
+            continue;
+        }
+        uncover_each(four, over_white);
+    }
+    uncover_each(last_black, last_white);
+}
+
+fn uncover_each(black: &mut [u8], white: &[u8]) {
+    for (a, b) in black
         .as_chunks_mut::<4>()
         .0
         .iter_mut()
-        .zip(over_white.as_chunks::<4>().0)
+        .zip(white.as_chunks::<4>().0)
     {
         let (pa, pb) = (
             u32::from_le_bytes(*a) & 0x00ff_ffff,
@@ -145,8 +189,6 @@ pub(crate) fn paint(doc: &mut BaseDocument, size: (u32, u32), scale: f64) -> (Ve
         }
         a[3] = (alpha * 255.0).round() as u8;
     }
-    SECOND_MS.with(|s| s.set(second.elapsed().as_secs_f64() * 1000.0));
-    (over_black, w, h)
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ pub struct Resources {
     components: Vec<u16>,
     web: RefCell<BTreeMap<String, (Option<File>, u64)>>,
     clock: Cell<u64>,
+    changes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +75,13 @@ impl Resources {
         Self::default()
     }
 
+    /// 届いた物か捨てた物があるたびに増える。
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
     pub fn listed(&mut self, component: u16, modules: Vec<(u16, u8)>) {
+        self.changes += 1;
         self.modules.retain(|(tag, id), _| {
             *tag != component || modules.iter().any(|(listed, _)| listed == id)
         });
@@ -95,6 +102,7 @@ impl Resources {
         {
             return false;
         }
+        self.changes += 1;
         let used = Cell::new(self.tick());
         self.modules.insert(
             (component, module),
@@ -175,6 +183,7 @@ impl Resources {
 
     /// PMT に載っていたコンポーネントタグ。消えたコンポーネントは捨てる（残ると `detectComponent` が「ある」と返し続ける）。
     pub fn set_components(&mut self, components: Vec<u16>) {
+        self.changes += 1;
         if !components.is_empty() {
             self.listed.retain(|tag, _| components.contains(tag));
             self.modules.retain(|(tag, _), _| components.contains(tag));
@@ -183,6 +192,7 @@ impl Resources {
     }
 
     pub fn forget_web(&mut self) {
+        self.changes += 1;
         self.web.get_mut().clear();
     }
 
@@ -278,6 +288,28 @@ impl Resources {
             module,
             file: parts[2..].join("/"),
         })
+    }
+
+    pub fn documents_beside(&self, path: &str) -> Vec<String> {
+        let Some(at) = Self::locate("", path).filter(|at| at.component != WEB) else {
+            return Vec::new();
+        };
+        let Some(module) = self.modules.get(&(at.component, at.module)) else {
+            return Vec::new();
+        };
+        module
+            .files
+            .iter()
+            .filter(|file| mime_of(&file.location) == "text/X-arib-bml")
+            .filter(|file| !file.location.eq_ignore_ascii_case(&at.file))
+            .map(|file| {
+                Located {
+                    file: file.location.clone(),
+                    ..at.clone()
+                }
+                .path()
+            })
+            .collect()
     }
 
     pub fn get(&self, base: &str, name: &str) -> Option<File> {

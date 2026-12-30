@@ -46,6 +46,7 @@ use nvram::*;
 use style::*;
 use time::*;
 
+pub(crate) use element::Prototypes;
 pub use identity::{
     Agent, MAKER_ID, MAKER_OUI, MODEL_ID, browser_name, browser_version_text, maker_id, maker_oui,
     model_id, user_agent,
@@ -334,9 +335,10 @@ pub(crate) fn install(context: &mut Context) {
 }
 
 pub(crate) fn reset_globals(context: &mut Context) {
-    let Some(host) = context.host_defined_mut().remove::<Host>() else {
+    let Some(mut host) = context.host_defined_mut().remove::<Host>() else {
         return;
     };
+    host.prototypes = Prototypes::default();
     let mut fresh = crate::runtime::clock::context(host.clock.clone());
     fresh.insert_data(*host);
     install(&mut fresh);

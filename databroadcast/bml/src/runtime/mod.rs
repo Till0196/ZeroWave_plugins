@@ -13,6 +13,7 @@ mod load;
 pub mod profile;
 mod receive;
 pub mod script;
+mod scripts;
 mod showing;
 
 pub use showing::{Showing, Sleeper};
@@ -146,6 +147,11 @@ pub(crate) struct Page {
     pub clut: Clut,
     pub laid: Laid,
     pub dirty: bool,
+    pub styles_stale: bool,
+    pub shown: Option<Shown>,
+    /// 画像の大きさを読んだとき・動く画像が無いと分かったときの [`Resources::changes`]。
+    pub measured: Option<u64>,
+    pub without_animations: Option<u64>,
     pub focus: Option<NodeId>,
     /// 決定（かアクセスキー）を押している要素（`:active`・`activeStyle`）。
     pub pressed: Option<NodeId>,
@@ -154,6 +160,15 @@ pub(crate) struct Page {
     pub input_value_at_focus: Option<String>,
     /// 文書が参照する画像の画素の大きさ。まだ届いていない画像は入れない（届いたら読む）。
     pub sizes: BTreeMap<String, (u32, u32)>,
+}
+
+/// 最後に作った HTML。文書が変わらず、流れる文字も絵のこまも同じ間は使い回す。
+#[derive(Debug)]
+pub(crate) struct Shown {
+    pub offsets: BTreeMap<NodeId, f32>,
+    pub frames: BTreeMap<NodeId, usize>,
+    pub pictures: usize,
+    pub html: std::rc::Rc<crate::document::html::Html>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -235,6 +250,7 @@ pub(crate) struct Host {
     pub npt_referred: std::collections::BTreeSet<NodeId>,
     pub timer_fired: std::collections::BTreeSet<NodeId>,
     pub sleeper: showing::Sleeping,
+    pub prototypes: bindings::Prototypes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +288,7 @@ pub(crate) struct Event {
 
 pub struct Browser {
     context: Context,
+    scripts: scripts::Scripts,
 }
 
 impl std::fmt::Debug for Browser {
@@ -399,7 +416,7 @@ impl Host {
                 Kind::Text(held) => *held = text.to_owned(),
                 Kind::Element(_) => page.document.set_text_of(id, text),
             }
-            page.dirty = true;
+            page.touch();
         }
     }
 }
@@ -415,6 +432,9 @@ mod dom_event_tests;
 
 #[cfg(test)]
 mod cdata_sibling_tests;
+
+#[cfg(test)]
+mod reuse_tests;
 
 #[cfg(test)]
 mod css_media_tests;

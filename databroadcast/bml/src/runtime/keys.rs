@@ -117,7 +117,12 @@ impl Browser {
             // C プロファイルの上下左右は受像機のもの（文書の順にフォーカスを動かす）。色ボタンは C に無い。
             match key {
                 Key::Up | Key::Left | Key::Down | Key::Right => {
-                    if self.host().page.as_ref().is_some_and(|page| page.dirty) {
+                    if self
+                        .host()
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| page.styles_stale)
+                    {
                         self.restyle();
                     }
                     let next = {
@@ -220,7 +225,7 @@ impl Browser {
                 };
                 if changed {
                     element.set_attribute("value", &value);
-                    page.dirty = true;
+                    page.touch();
                 }
             }
         }
@@ -370,7 +375,7 @@ impl Browser {
             return;
         }
         page.pressed = Some(id);
-        page.dirty = true;
+        page.touch();
         self.restyle();
         let hidden = self
             .host()
@@ -386,7 +391,7 @@ impl Browser {
         if let Some(page) = &mut self.host().page
             && page.pressed.take().is_some()
         {
-            page.dirty = true;
+            page.touch();
         }
     }
 
@@ -450,7 +455,7 @@ impl Host {
         let previous = page.focus;
         page.focus = next;
         page.pressed = None;
-        page.dirty = true;
+        page.touch();
         // `onchange` は値がフォーカスを得たときと違えば、`onblur` より先
         // （TR-B14 第一分冊 表 5-9 注 2）。
         let change = previous.and_then(|id| {
@@ -507,7 +512,7 @@ impl Host {
         let Some(page) = &mut self.page else {
             return;
         };
-        if page.dirty {
+        if page.styles_stale {
             page.restyle();
         }
         if page.styles.len() > next.0 && focusable(page, next) {

@@ -3,6 +3,8 @@
 
 //! 描くための見え方。`Browser` の外からと、スクリプトの途中（`browser.sleep`）で同じ物を使う。
 
+use std::rc::Rc;
+
 use crate::document::layout::{self, Laid};
 use crate::media::clut::Clut;
 use crate::resource::File;
@@ -44,10 +46,10 @@ impl<'a> Showing<'a> {
 }
 
 impl Showing<'_> {
-    pub fn html(&mut self) -> Option<crate::document::html::Html> {
+    pub fn html(&mut self) -> Option<Rc<crate::document::html::Html>> {
         self.lay_out();
         self.measure_pictures();
-        let page = self.0.page.as_ref()?;
+        let page = self.0.page.as_mut()?;
         let offsets: BTreeMap<NodeId, f32> = page
             .marquees
             .iter()
@@ -58,7 +60,14 @@ impl Showing<'_> {
             .iter()
             .map(|(id, (frame, _))| (*id, *frame))
             .collect();
-        Some(crate::document::html::render(
+        if let Some(shown) = &page.shown
+            && shown.offsets == offsets
+            && shown.frames == frames
+            && shown.pictures == page.sizes.len()
+        {
+            return Some(Rc::clone(&shown.html));
+        }
+        let html = Rc::new(crate::document::html::render(
             &crate::document::html::Scene {
                 document: &page.document,
                 styles: &page.styles,
@@ -68,7 +77,14 @@ impl Showing<'_> {
                 drcs: &page.drcs,
                 sizes: &page.sizes,
             },
-        ))
+        ));
+        page.shown = Some(Shown {
+            offsets,
+            frames,
+            pictures: page.sizes.len(),
+            html: Rc::clone(&html),
+        });
+        Some(html)
     }
 
     pub(crate) fn restyle(&mut self) {
@@ -92,6 +108,11 @@ impl Showing<'_> {
         let Some(page) = host.page.as_mut() else {
             return;
         };
+        let changes = host.resources.changes();
+        if page.measured == Some(changes) {
+            return;
+        }
+        page.measured = Some(changes);
         let mut names = Vec::new();
         for id in page.document.elements() {
             let Some(element) = page.document.element(id) else {
@@ -163,6 +184,19 @@ impl Showing<'_> {
     /// 開こうとした文書（かそのテーブル）がまだ届かず待っているか。
     pub fn waiting(&mut self) -> bool {
         self.0.waiting.is_some()
+    }
+
+    pub fn uses_module(
+        &self,
+        html: &crate::document::html::Html,
+        component: u16,
+        module: u16,
+    ) -> bool {
+        let base = self.0.page.as_ref().map_or("", |page| page.name.as_str());
+        html.images.iter().any(|name| {
+            Resources::locate(base, name)
+                .is_some_and(|at| (at.component, at.module) == (component, module))
+        })
     }
 
     pub fn clut(&mut self) -> Clut {

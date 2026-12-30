@@ -3,6 +3,8 @@
 
 //! 要素のオブジェクト（`node_object`）と、その属性・子・親・フォーカスのインターフェース。
 
+use boa_engine::builtins::object::OrdinaryObject;
+
 use super::*;
 
 pub(super) fn style_mode(this: &JsValue, context: &mut Context) -> u8 {
@@ -18,46 +20,84 @@ pub(super) fn node_of(this: &JsValue, context: &mut Context) -> Option<NodeId> {
     index.as_number().map(|n| NodeId(n as usize))
 }
 
-pub(crate) fn node_object(context: &mut Context, id: NodeId) -> JsValue {
-    let is_element = host(context)
-        .page
-        .as_ref()
-        .is_some_and(|page| page.document.element(id).is_some());
-    let mut object = ObjectInitializer::new(context);
-    mark_host(&mut object);
+/// 要素・テキストノード・スタイルのプロパティは prototype に一度だけ作り、ノードごとの物は番号だけを持つ。
+#[derive(Debug, Default)]
+pub(crate) struct Prototypes {
+    element: Option<JsObject>,
+    text: Option<JsObject>,
+    pub(super) style: Option<JsObject>,
+}
+
+/// `slot` の prototype（無ければ `make` で作る）を持つ、ノード `id` のオブジェクト。
+pub(super) fn instance(
+    context: &mut Context,
+    id: NodeId,
+    slot: fn(&mut Prototypes) -> &mut Option<JsObject>,
+    make: fn(&mut Context) -> JsObject,
+) -> ObjectInitializer<'_> {
+    let made = slot(&mut host(context).prototypes).clone();
+    let prototype = made.unwrap_or_else(|| {
+        let made = make(context);
+        *slot(&mut host(context).prototypes) = Some(made.clone());
+        made
+    });
+    let mut object =
+        ObjectInitializer::with_native_data_and_proto(OrdinaryObject, prototype, context);
     object.property(
         js_string!("__n"),
         JsValue::from(id.0 as f64),
         Attribute::all(),
     );
-    if !is_element {
-        let get = function(object.context(), node_text_get);
-        let set = function(object.context(), node_text_set);
-        object.accessor(js_string!("data"), Some(get), Some(set), Attribute::all());
-        let get = function(object.context(), node_text_get);
-        let set = function(object.context(), node_text_set);
-        object.accessor(
-            js_string!("nodeValue"),
-            Some(get),
-            Some(set),
-            Attribute::all(),
-        );
-        object.property(js_string!("nodeName"), js("#text"), Attribute::all());
-        object.property(js_string!("nodeType"), JsValue::from(3), Attribute::all());
-        let get = function(object.context(), node_parent);
-        object.accessor(js_string!("parentNode"), Some(get), None, Attribute::all());
-        // テキストノードにも兄弟はある（CDATA のノードへ `firstChild.nextSibling.data` で書く文書がある）。
-        let get = function(object.context(), next_sibling);
-        object.accessor(js_string!("nextSibling"), Some(get), None, Attribute::all());
-        let get = function(object.context(), previous_sibling);
-        object.accessor(
-            js_string!("previousSibling"),
-            Some(get),
-            None,
-            Attribute::all(),
-        );
-        return object.build().into();
-    }
+    object
+}
+
+pub(crate) fn node_object(context: &mut Context, id: NodeId) -> JsValue {
+    let is_element = host(context)
+        .page
+        .as_ref()
+        .is_some_and(|page| page.document.element(id).is_some());
+    let mut object = if is_element {
+        instance(context, id, |made| &mut made.element, element_prototype)
+    } else {
+        instance(context, id, |made| &mut made.text, text_prototype)
+    };
+    object.build().into()
+}
+
+fn text_prototype(context: &mut Context) -> JsObject {
+    let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
+    let get = function(object.context(), node_text_get);
+    let set = function(object.context(), node_text_set);
+    object.accessor(js_string!("data"), Some(get), Some(set), Attribute::all());
+    let get = function(object.context(), node_text_get);
+    let set = function(object.context(), node_text_set);
+    object.accessor(
+        js_string!("nodeValue"),
+        Some(get),
+        Some(set),
+        Attribute::all(),
+    );
+    object.property(js_string!("nodeName"), js("#text"), Attribute::all());
+    object.property(js_string!("nodeType"), JsValue::from(3), Attribute::all());
+    let get = function(object.context(), node_parent);
+    object.accessor(js_string!("parentNode"), Some(get), None, Attribute::all());
+    // テキストノードにも兄弟はある（CDATA のノードへ `firstChild.nextSibling.data` で書く文書がある）。
+    let get = function(object.context(), next_sibling);
+    object.accessor(js_string!("nextSibling"), Some(get), None, Attribute::all());
+    let get = function(object.context(), previous_sibling);
+    object.accessor(
+        js_string!("previousSibling"),
+        Some(get),
+        None,
+        Attribute::all(),
+    );
+    object.build()
+}
+
+fn element_prototype(context: &mut Context) -> JsObject {
+    let mut object = ObjectInitializer::new(context);
+    mark_host(&mut object);
     for (name, getter, setter) in [
         (
             "id",
@@ -264,7 +304,7 @@ pub(crate) fn node_object(context: &mut Context, id: NodeId) -> JsValue {
     ] {
         object.function(NativeFunction::from_fn_ptr(f), JsString::from(name), length);
     }
-    object.build().into()
+    object.build()
 }
 
 fn submit_form(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -362,7 +402,7 @@ fn attribute_set(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         if name == "id" || name == "class" {
             page.document.reindex();
         }
-        page.dirty = true;
+        page.touch();
     }
     if name == "es_ref" {
         host.fired.retain(|(node, _), _| *node != id);
@@ -411,7 +451,7 @@ fn flag_set(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
         } else {
             element.remove_attribute(&name);
         }
-        page.dirty = true;
+        page.touch();
         if name == "subscribe" && on {
             host.pending_subscribe.push(id);
             // 立て直した `beitem` は、発生させたバージョンを忘れる。
@@ -450,7 +490,7 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], context: &mut Context) -> 
         && let Some(element) = page.document.element_mut(id)
     {
         element.remove_attribute(&name);
-        page.dirty = true;
+        page.touch();
     }
     Ok(JsValue::undefined())
 }
