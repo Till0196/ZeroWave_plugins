@@ -89,6 +89,26 @@ fn ten_to_twelve_are_key_codes_fifteen_to_seventeen_and_type_nothing() {
 }
 
 #[test]
+fn star_and_hash_are_in_special_1_and_type_nothing() {
+    let body = |keys: &str| {
+        format!(
+            r#"<body style="used-key-list:{keys};"><input id="i" value="1" style="nav-index:0;{BOX}" onkeydown="L('k'+document.currentEvent.keyCode);" onkeyup="L('u'+document.currentEvent.keyCode);"/></body>"#
+        )
+    };
+    let mut without = a_page("", &body("basic numeric-tuning"));
+    without.key(Key::Star);
+    without.key(Key::Hash);
+    assert_eq!(log(&mut without), "");
+    let mut with = a_page("", &body("basic special-1"));
+    with.key(Key::Star);
+    with.key_up(Key::Star);
+    with.key(Key::Hash);
+    with.key_up(Key::Hash);
+    assert_eq!(log(&mut with), "k101,u101,k102,u102,");
+    assert_eq!(value_of(&mut with, "i").as_deref(), Some("1"));
+}
+
+#[test]
 fn back_deletes_a_character_in_an_input_instead_of_the_x_accesskey() {
     let mut browser = a_page(
         "",
