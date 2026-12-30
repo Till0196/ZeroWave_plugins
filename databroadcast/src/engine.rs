@@ -302,7 +302,7 @@ impl Engine {
             Message::Key(key) => self.key(key),
             Message::KeyUp(key) => {
                 if self.mmt.app.is_none() {
-                    self.browser.key_up(bml_key(key));
+                    self.browser.key_up(bml_key(key, self.c_profile()));
                 }
             }
             Message::Clock {
@@ -403,7 +403,7 @@ impl Engine {
             }
         } else {
             self.bml_key_ms = now_ms();
-            self.browser.key(bml_key(key));
+            self.browser.key(bml_key(key, self.c_profile()));
         }
     }
 
@@ -1299,8 +1299,12 @@ fn png(
     Some(png)
 }
 
-fn bml_key(key: Key) -> bml::Key {
+/// C プロファイルでは、リモコン番号の 10 と 12 を「＊」と「＃」に。
+/// C プロファイルの数字は 0〜9 だけで、テンキーの「＊」「0」「＃」が 10・11・12 に当たる。
+fn bml_key(key: Key, c_profile: bool) -> bml::Key {
     match key {
+        Key::Digit(10) if c_profile => bml::Key::Star,
+        Key::Digit(12) if c_profile => bml::Key::Hash,
         Key::Up => bml::Key::Up,
         Key::Down => bml::Key::Down,
         Key::Left => bml::Key::Left,
@@ -1337,6 +1341,16 @@ fn vk_of(key: Key) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_and_twelve_are_star_and_hash_only_in_the_c_profile() {
+        assert_eq!(bml_key(Key::Digit(10), true), bml::Key::Star);
+        assert_eq!(bml_key(Key::Digit(12), true), bml::Key::Hash);
+        assert_eq!(bml_key(Key::Digit(11), true), bml::Key::Digit(11));
+        assert_eq!(bml_key(Key::Digit(9), true), bml::Key::Digit(9));
+        assert_eq!(bml_key(Key::Digit(10), false), bml::Key::Digit(10));
+        assert_eq!(bml_key(Key::Digit(12), false), bml::Key::Digit(12));
+    }
 
     #[test]
     fn the_clock_runs_at_the_speed_of_playback() {

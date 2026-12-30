@@ -37,6 +37,10 @@ pub enum Key {
     Left,
     Right,
     Digit(u8),
+    /// 「＊」。C プロファイルにだけある（TR-B14 第三分冊 7.3）。
+    Star,
+    /// 「＃」。C プロファイルにだけある（TR-B14 第三分冊 7.3）。
+    Hash,
     Enter,
     Back,
     Blue,
@@ -60,6 +64,8 @@ impl Key {
             Self::Red => 22,
             Self::Green => 23,
             Self::Yellow => 24,
+            Self::Star => 101,
+            Self::Hash => 102,
             Self::DataButton => 20,
         }
     }
@@ -69,6 +75,7 @@ impl Key {
             // C プロファイルの numeric-tuning は 0〜9 だけ（TR-B14 第三分冊 7.3）。
             Self::Digit(10..) if profile::is_c() => return None,
             Self::Digit(_) => "numeric-tuning",
+            Self::Star | Self::Hash => "special-1",
             // 色ボタンは data-button（STD-B24 第二分冊 (1/2) 表 5-12）。
             Self::Blue | Self::Red | Self::Green | Self::Yellow | Self::DataButton => "data-button",
             _ => "basic",
